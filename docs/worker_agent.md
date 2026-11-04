@@ -2,16 +2,10 @@
 
 This document summarises the contract between the Job Orchestrator API and any worker
 agent implementation. The full job lifecycle, payload schema, and ops controls
-are documented in `docs/jobs.md`.
+are documented in [Job storage and lifecycle](jobs.md).
 
 ## Queue Semantics
-- The API stores every launch request as a JSON file in the global
-  `queue/` directory. Each file contains:
-  - `job_id`
-  - `preferred_host`: string or `null`
-  - `require_host`: boolean (true if the requester targeted a specific host)
-  - optional `target_worker_profile`: `"cpu"` or `"gpu"` when automatic host
-    selection was constrained to a compute profile.
+- The Orchestrator owns queue reservations. Claim work through the API, regardless of the storage backend.
 - Agents obtain work by POSTing to `/api/agent/next-job` with their
   `worker_id` and supported `capabilities`. Workers implementing attempt
   fencing advertise `"attempt_fencing_v1"`. The server returns the first job whose host requirement is
@@ -31,7 +25,7 @@ are documented in `docs/jobs.md`.
   the same worker instead of placing it back in the queue.
 - The response to `/api/agent/next-job` includes the fully populated payload
   (image, command, volumes, env, job name) derived from orchestrator metadata, so
-  agents do not need to read anything from the queue file beyond the job id.
+  agents do not read the queue directly.
 - For capable workers, the dispatch response also contains `attempt_number`,
   `attempt_protocol="attempt_fencing_v1"` and an opaque `attempt_token`. Every
   subsequent `/api/agent/job-status` publication for that execution must echo
@@ -49,6 +43,8 @@ are documented in `docs/jobs.md`.
   resubmitted manually.
 
 ## Lifecycle Hooks
+
+Poll `GET /api/agent/status/{job_id}` for stop requests.
 - **Start:** POST `/api/agent/job-status` with `status="running"` (include
   `worker_id`, `worker_version`, `container_id`, `container_name`, and the
   dispatch attempt fields when supplied).
@@ -69,7 +65,7 @@ are documented in `docs/jobs.md`.
 
 ## Heartbeats
 - Agents must send a heartbeat at least every
-  `OPEVA_HEARTBEAT_INTERVAL` seconds (default 30) by POSTing to
+  `WORKER_HEARTBEAT_INTERVAL` seconds (default 30) by POSTing to
   `/api/agent/heartbeat` with `{"worker_id": ..., "info": {...}}`. The
   orchestrator records the timestamp and optional free-form info block.
 - Worker implementations should include `info.worker_version` in heartbeat
@@ -82,14 +78,6 @@ are documented in `docs/jobs.md`.
   `HOST_HEARTBEAT_TTL` seconds (default 60). Offline hosts remain visible so
   queued jobs can be inspected even if the worker is disconnected.
 
-## Concurrency
-- The orchestrator does not enforce concurrency. Agents are responsible for deciding
-  whether they have capacity to start a new job before claiming it.
+## Capacity and mounts
 
-## NFS Requirements
-- Every worker must mount the shared storage (same path as the server,
-  `/opt/opeva_shared_data` by default). Job payloads assume `config` is
-  available under `/data/configs/...` when the container is started.
-
-Implementations that follow this contract can live in a separate repository,
-such as `job_worker_agent`.
+Workers claim work only when they have capacity; the server can also constrain dispatch by host, compute profile or destination-specific limits. A Docker worker must make the shared data visible to the job at the path in its dispatch payload. A Union bridge transfers the required inputs and returns results to the server; the remote task does not mount the server's NFS share. See the [worker implementation and setup guides](https://github.com/Soft-CPS-Research-Group/job_worker_agent).

@@ -1,70 +1,14 @@
-# Releases
+# Orchestrator releases
 
-This is the operational release log for `job_orchestrator_agent`. Every version bump should record what changed, user impact, storage/API impact, validation and migration notes.
+For current setup and client usage see the [README](../README.md). These entries describe each release at the time it shipped.
 
-Portuguese version: [pt/releases.md](pt/releases.md).
+## v1.5.0 — catalog removal
 
-Default release owner: [@calofonseca](https://github.com/calofonseca).
+Dataset/configuration routes, the temporary Training catalog proxy and Mongo generation dependencies were removed. Catalog clients now use authenticated Training workspace routes; old catalog URLs return 404. Execution snapshots and historical job/result links are preserved.
 
-## Version Policy
+## v1.4.0 — versioned execution API and independent storage
 
-| Type | Use when | Example |
-| --- | --- | --- |
-| Patch | Compatible fixes and small additive changes. | `1.0.0 -> 1.0.1` |
-| Minor | New compatible capability or endpoint group. | `1.0.x -> 1.1.0` |
-| Major | Breaking API, storage or worker-contract change. | `1.x -> 2.0.0` |
-
-## Release Checklist
-
-1. Update `pyproject.toml`.
-2. Update `app/version.py`.
-3. Update this file with release notes.
-4. Update `README.md`, Postman and endpoint docs when public contracts change.
-5. Run validation:
-   - `.venv/bin/pytest`
-   - `python3 -m compileall app`
-   - `docker build -t job_orchestrator_agent:test .`
-   - `docker run --rm job_orchestrator_agent:test python -c "from app.main import app; print(app.version)"`
-6. Validate infra compose when deployment env changes:
-   - `docker compose -f ../opeva_infra_services/job_orchestrator_agent/docker-compose.yaml config`
-7. Commit and tag.
-8. Push `main` and tag `vX.Y.Z`.
-9. Verify GitHub Actions pushed Docker tags:
-   - `calof/job_orchestrator_agent:<commit-sha>`
-   - `calof/job_orchestrator_agent:latest` from `main`
-   - `calof/job_orchestrator_agent:vX.Y.Z` from release tags
-
-## Template
-
-```markdown
-## vX.Y.Z - YYYY-MM-DD
-
-Release owner: [@calofonseca](https://github.com/calofonseca).
-
-### Summary
-- ...
-
-### Added
-- ...
-
-### Changed
-- ...
-
-### Fixed
-- ...
-
-### API/Storage Impact
-- ...
-
-### Compatibility
-- ...
-
-### Validation
-- `...`: pass
-
-### Migration Notes
-- ...
-```
+Introduced client-scoped authentication, namespace authorization, immutable input snapshots, idempotent submissions, pinned image variants and artifact downloads with checksums. Added a database copy/verification tool for moving the five Orchestrator tables into a separate logical database with writers stopped. The temporary catalog proxy supported the cutover and was removed in 1.5.0. Generic scripts and Training use the same execution API; workers use the agent control plane.
 
 ## v1.3.1 - 2026-10-23
 
@@ -105,6 +49,19 @@ Release owner: [@calofonseca](https://github.com/calofonseca).
   existing shared-data volume. Include this table/directory in backups. No existing
   jobs or artifacts are rewritten. Older clients retain their existing behaviour.
 - Validation: 214 tests passed; PostgreSQL integration is a separate opt-in check.
+
+## v1.1.3 / v1.1.2 / v1.1.1 — SQL storage
+
+Added optional PostgreSQL storage, transactional queue reservations and a guarded JSON importer. Later patches refreshed the registry once per listing and scoped queue maintenance by workspace. Production now uses dedicated SQL storage; logs, resolved configurations and results remain on disk.
+
+## 1.1.0 — AI Training candidate
+
+- Optional PostgreSQL job registry, organization and leased queue (`JOB_DATABASE_URL`).
+- Workspace and training provenance retained without changing worker payload requirements.
+- Every job retains its resolved configuration snapshot.
+- Explicit idempotent JSON-to-SQL migration with dry-run and conflict checks.
+- Existing file storage remains the default until an operator completes migration.
+- Validation: 201 tests passed, including queue reservation/recovery and migration conflicts.
 
 ## Unreleased - 2026-08-10
 
@@ -186,12 +143,3 @@ First stable release of the standalone OPEVA Job Orchestrator service. The servi
 - Update frontend/API clients from `http://<host>:8000` to `http://<host>:8011` for jobs, configs, datasets and simulation data.
 - Update worker deployments to `OPEVA_SERVER=http://job_orchestrator_agent:8011`.
 - Keep `/opt/opeva_shared_data` mounted at the same path in the orchestrator and all workers.
-
-## 1.1.0 — AI Training candidate
-
-- Optional PostgreSQL job registry, organization and leased queue (`JOB_DATABASE_URL`).
-- Workspace and training provenance retained without changing worker payload requirements.
-- Every job retains its resolved configuration snapshot.
-- Explicit idempotent JSON-to-SQL migration with dry-run and conflict checks.
-- Existing file storage remains the default until an operator completes migration.
-- Validation: 201 tests passed, including queue reservation/recovery and migration conflicts.

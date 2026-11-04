@@ -1,6 +1,6 @@
 Example job artifacts for testing the API.
-Copy a folder from this directory into the server's jobs directory to test
-result, log, progress, and status endpoints.
+Use these fixtures in a disposable test directory to inspect
+result, log, progress, and status formats. Copying files does not register a job in the production SQL queue.
 
 Available examples:
 - `sample_job`  – finished job with full results
