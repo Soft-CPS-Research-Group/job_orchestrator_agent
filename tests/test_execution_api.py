@@ -105,3 +105,26 @@ def test_image_is_frozen_once_and_outputs_are_authorized(execution, monkeypatch)
     assert client.get('/api/execution/v1/artifacts/' + jid + '/results/result.json').status_code == 200
     client.headers['Authorization'] = 'Bearer two'
     assert client.get('/api/execution/v1/artifacts/' + jid).status_code == 404
+
+
+def test_retention_is_scoped_and_removes_only_results(execution, monkeypatch):
+    from uuid import uuid4
+    from app.services import result_retention, execution_auth, job_service
+    job, req = str(uuid4()), str(uuid4())
+    root = Path(settings.JOBS_DIR) / job
+    attempt = root / '.attempts/1/jobs' / job
+    (attempt / 'results').mkdir(parents=True)
+    (attempt / 'results/kpi.csv').touch()
+    (root / 'results').symlink_to(attempt / 'results')
+    (root / 'job_info.json').touch()
+    meta = {'submitted_by': 'AI Training BAU', 'status': 'finished',
+            'execution': {'namespace': 'community:demo', 'client_id': 'training',
+                          'source': {'community_id': 'demo', 'bau_request_id': req}}}
+    monkeypatch.setattr(execution_auth, 'job', lambda *args: meta)
+    with pytest.raises(Exception, match='integration request'):
+        result_retention.release(job, str(uuid4()), {})
+    assert (root / 'results/kpi.csv').is_file()
+    for _ in range(2):
+        assert result_retention.release(job, req, {})['results_removed']
+    assert not (attempt / 'results').exists()
+    assert (root / 'job_info.json').exists()

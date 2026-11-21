@@ -2,6 +2,9 @@
 from typing import Any
 from pathlib import Path
 import hashlib
+from uuid import UUID
+
+from app.services import result_retention
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import FileResponse
@@ -124,6 +127,11 @@ def artifact_path(job_id, relative):
     if not path.is_file():
         raise HTTPException(404, 'Artifact not found')
     return path
+
+
+@router.delete('/jobs/{job_id}/integration-results/{request_id}')
+def release_results(job_id: UUID, request_id: UUID, principal=Depends(authorized)):
+    return result_retention.release(str(job_id), str(request_id), principal)
 
 
 @router.get('/artifacts/{job_id}')

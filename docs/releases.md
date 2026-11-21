@@ -2,6 +2,10 @@
 
 For current setup and client usage see the [README](../README.md). These entries describe each release at the time it shipped.
 
+## v1.5.1 — scoped integration result retention
+
+Training can release the results of its terminal KPI integration runs by matching the execution owner, namespace and source request. Job history is preserved.
+
 ## v1.5.0 — catalog removal
 
 Dataset/configuration routes, the temporary Training catalog proxy and Mongo generation dependencies were removed. Catalog clients now use authenticated Training workspace routes; old catalog URLs return 404. Execution snapshots and historical job/result links are preserved.

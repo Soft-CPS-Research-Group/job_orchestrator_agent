@@ -3926,6 +3926,9 @@ def _ops_requeue_job_locked(
     meta = jobs.get(job_id) or job_utils.load_jobs().get(job_id, {})
     status_now = _read_status_file(job_id) or meta.get("status", JobStatus.UNKNOWN.value)
 
+    if (Path(settings.JOBS_DIR) / job_id / ".results-released").exists():
+        raise HTTPException(409, "Submit a new integration request to run this job again")
+
     if preferred_host:
         if not job_utils.is_valid_host(preferred_host):
             raise HTTPException(400, f"Unknown host '{preferred_host}'. Allowed: {settings.AVAILABLE_HOSTS}")
