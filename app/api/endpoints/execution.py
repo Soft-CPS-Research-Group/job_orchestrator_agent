@@ -4,7 +4,7 @@ from pathlib import Path
 import hashlib
 from uuid import UUID
 
-from app.services import result_retention
+from app.services import result_retention, source_runs
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import FileResponse
@@ -42,6 +42,8 @@ class Submission(BaseModel):
     job_name: str | None = None
     submitted_by: str | None = None
     deucalion_options: dict | None = None
+    source_bundle_id: str | None = None
+    source_image_ref: str | None = None
 
 
 async def authorized(request: Request):
@@ -59,6 +61,30 @@ async def authorized(request: Request):
 router = APIRouter(prefix="/api/execution/v1", dependencies=[Depends(authorized)])
 
 
+@router.put('/namespaces/{namespace}/source-bundles/{bundle_id}')
+async def store_source(namespace: str, bundle_id: str, request: Request, principal=Depends(authorized)):
+    auth.namespace(principal, namespace)
+    source_runs.authorize(principal)
+    path = source_runs.location(principal, namespace, bundle_id)
+    await source_runs.store(path, source_runs.checksum(bundle_id), request)
+    return {"source_bundle_id": bundle_id}
+
+
+@router.get('/source-runtime')
+def source_runtime(target_host: str, image_tag: str, principal=Depends(authorized)):
+    source_runs.authorize(principal)
+    return {"image_ref": source_runs.resolve_image(target_host, image_tag)}
+
+
+@router.get('/jobs/{job_id}/source-execution')
+def source_execution(job_id: str, principal=Depends(authorized)):
+    meta = auth.job(principal, job_id)
+    observed = meta.get('source_execution')
+    if observed and observed.get('attempt') == meta.get('attempt_number'):
+        return observed
+    return None
+
+
 @router.post('/inputs')
 def register_input(body: RegisterInput, principal=Depends(authorized)):
     return inputs.register(principal, body.relative_path, body.sha256)
@@ -69,11 +95,18 @@ async def submit(body: Submission, principal=Depends(authorized)):
     namespace = auth.namespace(principal, body.namespace)
     names = [inputs.verify(principal, reference.model_dump()) for reference in body.inputs]
     inputs.validate_config(body.config, names)
-    payload = body.model_dump(exclude={'namespace', 'source', 'inputs'})
+    payload = body.model_dump(exclude={'namespace', 'source', 'inputs', 'source_bundle_id', 'source_image_ref'})
     payload.update(workspace_id=namespace, execution={
         'client_id': principal['id'], 'namespace': namespace,
         'source': body.source, 'inputs': [ref.model_dump() for ref in body.inputs],
     })
+    if body.source_bundle_id is not None or body.source_image_ref is not None:
+        source_runs.authorize(principal)
+        if not all((body.target_host, body.image_tag, body.source_bundle_id, body.source_image_ref)):
+            raise HTTPException(422, 'Incomplete source execution request')
+        payload['execution']['source_bundle'] = source_runs.dispatch_input(
+            principal, namespace, body.source_bundle_id, body.source_image_ref)
+        payload['execution']['images'] = {body.target_host: body.source_image_ref}
     return await job_service.launch_simulation(JobLaunchRequest.model_validate(payload))
 
 

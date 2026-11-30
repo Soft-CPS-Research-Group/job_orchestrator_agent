@@ -1915,6 +1915,7 @@ def _can_dispatch_to_worker(
     queue_payload: dict,
     *,
     deucalion_active_counts: dict[str, int] | None = None,
+    supports_source: bool = False,
     supports_attempt_fencing: bool = False,
     supports_artifact_isolation: bool = False,
 ) -> bool:
@@ -1923,6 +1924,8 @@ def _can_dispatch_to_worker(
         return True
 
     meta = jobs.get(job_id) or {}
+    if (meta.get('execution') or {}).get('source_bundle') and not (supports_source and supports_attempt_fencing):
+        return False
     pinned_images = (meta.get('execution') or {}).get('images')
     if pinned_images is not None and worker_id not in pinned_images:
         return False
@@ -2998,7 +3001,7 @@ async def launch_simulation(request: JobLaunchRequest):
             raise HTTPException(409, 'This submission key already has different parameters')
         if not record:
             frozen = request.model_dump(mode='json')
-            if request.execution and settings.EXECUTION_PIN_IMAGES:
+            if request.execution and settings.EXECUTION_PIN_IMAGES and not request.execution.get('source_bundle'):
                 from app.services.execution_images import freeze
                 frozen['execution']['images'] = freeze(request)
             if request.config_path:
@@ -3088,7 +3091,7 @@ async def _launch_simulation(request: JobLaunchRequest, job_id: str | None = Non
         _validate_deucalion_sif_tag_available(image_tag)
     if _is_jetson_worker(preferred_host):
         _validate_jetson_image_tag_available(image_tag)
-    if _is_union_worker(preferred_host):
+    if _is_union_worker(preferred_host) and not (request.execution or {}).get("source_bundle"):
         _validate_union_image_tag_available(image_tag)
 
     if not request.execution and not config_path.startswith("configs/"):
@@ -4244,6 +4247,7 @@ def _agent_next_job_locked(worker_id: str, capabilities: list[str] | None = None
             worker_id,
             payload,
             deucalion_active_counts=deucalion_active_counts,
+            supports_source="algorithms_source_v1" in worker_capabilities,
             supports_attempt_fencing=supports_attempt_fencing,
             supports_artifact_isolation=supports_artifact_isolation,
         ),
@@ -4353,6 +4357,8 @@ def _dispatch_claimed_job(
             "OPEVA_JOB_NAME": str(job_name),
         },
     }
+    if execution.get('source_bundle'):
+        response['source_bundle'] = execution['source_bundle']
     if attempt_token is not None:
         response["attempt_token"] = attempt_token
         response["attempt_protocol"] = ATTEMPT_FENCING_CAPABILITY
@@ -4448,6 +4454,18 @@ def _agent_update_status_locked(job_id: str, status: str, extra: dict | None = N
         raise HTTPException(400, f"Unknown status '{status}'")
     meta = jobs.get(job_id) or job_utils.load_jobs().get(job_id, {})
     _validate_agent_attempt(job_id, meta, extra)
+    extra.pop("source_execution", None)
+    bundle = (meta.get("execution") or {}).get("source_bundle")
+    details = extra.get("details")
+    observed = details.get("verified_source_sha256") if isinstance(details, dict) else None
+    if bundle and observed:
+        if (not isinstance(observed, str) or "sha256:" + observed != bundle["id"] or extra.get("worker_id") != meta.get("target_host")):
+            raise HTTPException(409, "Source launch receipt differs from frozen submission")
+        extra["source_execution"] = {
+            "attempt": meta["attempt_number"], "target_host": extra["worker_id"],
+            "source_bundle_id": bundle["id"], "verified_source_sha256": observed,
+            "image_ref": bundle["image_ref"],
+        }
     current = _read_status_payload(job_id) or {}
     if current.get("status", meta.get("status")) == JobStatus.STOP_REQUESTED.value:
         # A heartbeat can already be in flight when the operator requests a stop.

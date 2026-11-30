@@ -2,6 +2,10 @@
 
 For current setup and client usage see the [README](../README.md). These entries describe each release at the time it shipped.
 
+## v1.6.0 — frozen source inputs
+
+Execution operators can stage namespace-scoped source archives, resolve a runtime by digest and dispatch to a source-capable worker. Worker verification is associated with the fenced attempt.
+
 ## v1.5.1 — scoped integration result retention
 
 Training can release the results of its terminal KPI integration runs by matching the execution owner, namespace and source request. Job history is preserved.

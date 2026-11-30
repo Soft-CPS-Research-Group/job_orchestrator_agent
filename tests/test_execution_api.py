@@ -128,3 +128,25 @@ def test_retention_is_scoped_and_removes_only_results(execution, monkeypatch):
         assert result_retention.release(job, req, {})['results_removed']
     assert not (attempt / 'results').exists()
     assert (root / 'job_info.json').exists()
+
+
+def test_source_input_integrity_scope_and_worker_capability(execution, monkeypatch):
+    from app.services import source_runs, job_service
+    client, _ = execution
+    blob = b'input from Training'
+    bundle = 'sha256:' + hashlib.sha256(blob).hexdigest()
+    base = '/api/execution/v1'
+    endpoint = base + '/namespaces/lab/source-bundles/' + bundle
+    assert client.put(endpoint, content=blob).status_code == 403
+    clients = Path(settings.EXECUTION_CLIENTS_FILE)
+    records = json.loads(clients.read_text())
+    records['one']['operator'] = True
+    clients.write_text(json.dumps(records))
+    assert client.put(endpoint, content=b'changed').status_code == 422
+    assert client.put(endpoint, content=blob).status_code == 200
+    assert client.put(endpoint, content=blob).status_code == 200
+    path = source_runs.location({'id': 'one'}, 'lab', bundle)
+    assert path.read_bytes() == blob
+    assert not source_runs.location({'id': 'two'}, 'lab', bundle).exists()
+    monkeypatch.setattr(job_service, 'get_hosts', lambda: {'hosts': {'union': {'online': True, 'info': {}}}})
+    assert client.get(base + '/source-runtime?target_host=union&image_tag=A').status_code == 422
