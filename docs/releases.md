@@ -2,6 +2,10 @@
 
 For current setup and client usage see the [README](../README.md). These entries describe each release at the time it shipped.
 
+## v1.6.1 — dispatch persistence
+
+Requeue and dispatch now persist the worker, attempt number and attempt token together when other requests refresh the registry. A worker can report progress for its newly assigned attempt while the Orchestrator continues to reject updates from earlier attempts.
+
 ## v1.6.0 — frozen source inputs
 
 Execution operators can stage namespace-scoped source archives, resolve a runtime by digest and dispatch to a source-capable worker. Worker verification is associated with the fenced attempt.

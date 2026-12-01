@@ -188,3 +188,29 @@ def test_training_context_reaches_runtime_config_without_mutating_source():
     assert provenance['job_id']==jid
     assert provenance['community_id']=='rec'
     assert 'configuration' not in provenance
+
+
+def test_registry_refresh_during_status_write_preserves_redispatch(monkeypatch):
+    jid = launch()['job_id']
+    capabilities = ['attempt_fencing_v1']
+    first = job_service.agent_next_job('server', capabilities)
+    token = {'worker_id': 'server', 'attempt_number': first['attempt_number'], 'attempt_token': first['attempt_token']}
+    job_service.agent_update_status(jid, 'running', token)
+    job_service.agent_update_status(jid, 'finished', dict(token))
+
+    original = job_utils.write_status_file
+
+    def write_and_refresh(job_id, status, extra):
+        original(job_id, status, extra)
+        # Another request reloads the durable registry before the transition commits.
+        job_service._refresh_jobs()
+
+    monkeypatch.setattr(job_utils, 'write_status_file', write_and_refresh)
+    job_service.ops_requeue_job(jid, force=True, preferred_host='server', require_host=True)
+    second = job_service.agent_next_job('server', capabilities)
+    assert second['attempt_number'] == 2
+    renewed = {'worker_id': 'server', 'attempt_number': 2, 'attempt_token': second['attempt_token']}
+    job_service.agent_update_status(jid, 'running', renewed)
+    with pytest.raises(HTTPException) as stale:
+        job_service.agent_update_status(jid, 'finished', dict(token))
+    assert stale.value.status_code == 409

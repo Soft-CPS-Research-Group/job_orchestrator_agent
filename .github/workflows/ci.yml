@@ -41,7 +41,7 @@ jobs:
           PGPASSWORD: isolated-ci
         run: |
           createdb -h 127.0.0.1 -U postgres orchestrator_target
-          pytest tests/test_database_transfer.py tests/test_postgres_store.py
+          pytest tests/test_database_transfer.py tests/test_postgres_store.py tests/test_submission_identity.py::test_registry_refresh_during_status_write_preserves_redispatch
 
   docker:
     needs: tests

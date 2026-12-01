@@ -1399,7 +1399,7 @@ def _append_email_notification_record(job_id: str, record: dict[str, Any] | None
     if not record:
         return
 
-    meta = dict(jobs.get(job_id) or job_utils.load_jobs().get(job_id, {}) or {})
+    meta = dict(job_utils.load_jobs().get(job_id) or jobs.get(job_id) or {})
     existing = meta.get("email_notifications")
     history = list(existing) if isinstance(existing, list) else []
     history.append(record)
@@ -1444,8 +1444,7 @@ def _attempt_token_digest(token: str) -> str:
     return hashlib.sha256(token.encode("utf-8")).hexdigest()
 
 
-def _invalidate_attempt_fence(job_id: str, invalidated_at: float) -> None:
-    meta = jobs.get(job_id)
+def _invalidate_attempt_fence(meta: dict | None, invalidated_at: float) -> None:
     if not isinstance(meta, dict) or meta.get("attempt_fencing_enabled") is not True:
         return
     meta.pop("attempt_token_hash", None)
@@ -1493,11 +1492,15 @@ def _validate_agent_attempt(job_id: str, meta: dict, extra: dict) -> None:
 
 
 
-def _write_status(job_id: str, status: str, extra: dict | None = None):
+def _write_status(
+    job_id: str, status: str, extra: dict | None = None, *, metadata: dict | None = None, force: bool = False,
+):
     """Persist status to disk and update the in-memory jobs cache."""
+    # Keep the transition's snapshot across I/O: concurrent reads can replace the registry cache.
+    meta = metadata if metadata is not None else jobs.get(job_id)
     previous_payload = _read_status_payload(job_id) or {}
     prev = previous_payload.get("status") or _read_status_file(job_id)
-    if prev and prev != status and not can_transition(prev, status):
+    if not force and prev and prev != status and not can_transition(prev, status):
         _LOGGER.error("Invalid status transition for job %s: %s -> %s", job_id, prev, status)
         raise ValueError(f"Invalid status transition {prev} -> {status}")
     _LOGGER.info(
@@ -1509,7 +1512,7 @@ def _write_status(job_id: str, status: str, extra: dict | None = None):
     )
     status_ts = time.time()
     if status == JobStatus.QUEUED.value and prev != JobStatus.QUEUED.value:
-        _invalidate_attempt_fence(job_id, status_ts)
+        _invalidate_attempt_fence(meta, status_ts)
     extra_payload = dict(extra or {})
     for key in EMAIL_NOTIFICATION_METADATA_KEYS:
         if key not in extra_payload and key in previous_payload:
@@ -1517,38 +1520,7 @@ def _write_status(job_id: str, status: str, extra: dict | None = None):
     extra_payload.setdefault("status_updated_at", status_ts)
     extra_payload.setdefault("last_status_at", status_ts)
     job_utils.write_status_file(job_id, status, extra_payload)
-    if job_id in jobs:
-        prev_status = jobs[job_id].get("status")
-        jobs[job_id]["status"] = status
-        _apply_lifecycle_metadata(jobs[job_id], prev_status=prev_status, status=status, status_ts=status_ts)
-        if extra_payload:
-            jobs[job_id].update(extra_payload)
-        _apply_detail_timestamps(
-            jobs[job_id],
-            extra_payload.get("details") if isinstance(extra_payload.get("details"), dict) else {},
-            status_ts=status_ts,
-        )
-        _repair_active_lifecycle_metadata(jobs[job_id])
-        job_utils.save_job(job_id, jobs[job_id])
-    _notify_status_change(job_id, prev, status)
-
-
-def _force_status(job_id: str, status: str, extra: dict | None = None) -> None:
-    """Write status without enforcing state transitions (ops override)."""
-    previous_payload = _read_status_payload(job_id) or {}
-    prev = previous_payload.get("status") or _read_status_file(job_id)
-    status_ts = time.time()
-    if status == JobStatus.QUEUED.value and prev != JobStatus.QUEUED.value:
-        _invalidate_attempt_fence(job_id, status_ts)
-    extra_payload = dict(extra or {})
-    for key in EMAIL_NOTIFICATION_METADATA_KEYS:
-        if key not in extra_payload and key in previous_payload:
-            extra_payload[key] = previous_payload[key]
-    extra_payload.setdefault("status_updated_at", status_ts)
-    extra_payload.setdefault("last_status_at", status_ts)
-    job_utils.write_status_file(job_id, status, extra_payload)
-    meta = jobs.get(job_id) or job_utils.load_jobs().get(job_id, {})
-    if meta:
+    if meta is not None:
         prev_status = meta.get("status")
         meta["status"] = status
         _apply_lifecycle_metadata(meta, prev_status=prev_status, status=status, status_ts=status_ts)
@@ -1559,9 +1531,16 @@ def _force_status(job_id: str, status: str, extra: dict | None = None) -> None:
             status_ts=status_ts,
         )
         _repair_active_lifecycle_metadata(meta)
-        job_utils.save_job(job_id, meta)
-        jobs[job_id] = meta
+        _persist_job(job_id, meta)
     _notify_status_change(job_id, prev, status)
+
+
+def _force_status(job_id: str, status: str, extra: dict | None = None, *, metadata: dict | None = None) -> None:
+    """Write status without enforcing state transitions (ops override)."""
+    if metadata is None:
+        metadata = jobs.get(job_id) or job_utils.load_jobs().get(job_id)
+    _write_status(job_id, status, extra, metadata=metadata, force=True)
+
 
 # ---------- API: launch ----------
 def _as_positive_int(value: Any) -> int | None:
@@ -2939,11 +2918,11 @@ def _mark_stale_job_locked(job_id: str, meta: dict, now: float) -> None:
                 meta["preferred_host"] = preferred
                 meta["require_host"] = require_host
                 meta["target_host"] = preferred if require_host else None
-                jobs[job_id] = meta
                 _write_status(
                     job_id,
                     JobStatus.QUEUED.value,
                     {"requeued_from": host, "preferred_host": preferred, "stale_status": True},
+                    metadata=meta,
                 )
                 _LOGGER.warning("Re-queued dispatched job %s due to stale status update", job_id)
             else:
@@ -2978,8 +2957,7 @@ def _mark_stale_job_locked(job_id: str, meta: dict, now: float) -> None:
         meta["preferred_host"] = preferred
         meta["require_host"] = require_host
         meta["target_host"] = preferred if require_host else None
-        jobs[job_id] = meta
-        _write_status(job_id, JobStatus.QUEUED.value, {"requeued_from": host, "preferred_host": preferred})
+        _write_status(job_id, JobStatus.QUEUED.value, {"requeued_from": host, "preferred_host": preferred}, metadata=meta)
         _LOGGER.warning("Re-queued stale dispatched job %s from offline host %s", job_id, host)
     elif status in (JobStatus.RUNNING.value, JobStatus.STOP_REQUESTED.value):
         _write_status(job_id, JobStatus.FAILED.value, {"error": "worker_offline", "last_host": host})
@@ -3973,7 +3951,6 @@ def _ops_requeue_job_locked(
     meta["preferred_host"] = preferred
     meta["require_host"] = require_host
     meta["target_host"] = preferred if require_host else None
-    jobs[job_id] = meta
 
     extra = {
         "requeued_by_ops": True,
@@ -3988,9 +3965,9 @@ def _ops_requeue_job_locked(
         JobStatus.CANCELED.value,
     }
     if requires_forced_transition:
-        _force_status(job_id, JobStatus.QUEUED.value, extra)
+        _force_status(job_id, JobStatus.QUEUED.value, extra, metadata=meta)
     else:
-        _write_status(job_id, JobStatus.QUEUED.value, extra)
+        _write_status(job_id, JobStatus.QUEUED.value, extra, metadata=meta)
 
     return {"message": "Job requeued", "job_id": job_id, "status": JobStatus.QUEUED.value}
 
@@ -4396,8 +4373,6 @@ def _dispatch_claimed_job(
         meta["attempt_protocol"] = ATTEMPT_FENCING_CAPABILITY
         meta["attempt_token_hash"] = _attempt_token_digest(attempt_token)
         meta.pop("attempt_fence_invalidated_at", None)
-    jobs[job_id] = meta
-
     _write_status(
         job_id,
         JobStatus.DISPATCHED.value,
@@ -4407,6 +4382,7 @@ def _dispatch_claimed_job(
             "dispatched_image": response["image"],
             "dispatched_image_tag": response["image_tag"],
         },
+        metadata=meta,
     )
 
     info_path = _info_path(job_id)
@@ -4483,7 +4459,7 @@ def _agent_update_status_locked(job_id: str, status: str, extra: dict | None = N
     )
     _enrich_error_metadata(job_id, status, extra)
     try:
-        _write_status(job_id, status, extra)
+        _write_status(job_id, status, extra, metadata=meta)
     except ValueError as exc:
         raise HTTPException(409, str(exc))
 
