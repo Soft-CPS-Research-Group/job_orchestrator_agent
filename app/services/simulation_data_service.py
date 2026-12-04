@@ -4,11 +4,14 @@ import csv
 from datetime import datetime, timezone
 import os
 from pathlib import Path
-from typing import Iterable
+from collections.abc import Sequence
 
 from fastapi import HTTPException
+import pyarrow as pa
+from pyarrow import csv as arrow_csv, parquet
 
 from app.config import settings
+from app.utils.attempt_artifacts import current_artifact_dir
 
 
 def _job_root(job_id: str) -> Path:
@@ -18,16 +21,13 @@ def _job_root(job_id: str) -> Path:
     return Path(settings.JOBS_DIR) / clean_id
 
 
-def _job_simulation_root(job_id: str) -> Path:
-    return _job_root(job_id) / "results" / "simulation_data"
-
-
 def _session_candidates(root: Path) -> list[Path]:
     if not root.exists():
         return []
     if not root.is_dir():
         return []
-    children = [item for item in root.iterdir() if item.is_dir()]
+    base = root.resolve()
+    children = [item for item in root.iterdir() if item.is_dir() and item.resolve().is_relative_to(base)]
     if children:
         return sorted(children, key=lambda item: item.stat().st_mtime)
     return [root]
@@ -56,11 +56,14 @@ def _select_session(root: Path, requested_session: str | None) -> tuple[str, Pat
     raise HTTPException(status_code=404, detail=f"Simulation session '{requested_session}' not found")
 
 
-def _iter_csv_files(session_path: Path) -> list[Path]:
+def _iter_data_files(session_path: Path) -> list[Path]:
+    root = session_path.resolve()
     files = [
         path
-        for path in session_path.rglob("*.csv")
-        if path.is_file()
+        for path in session_path.rglob("*")
+        if path.suffix.lower() in {".csv", ".parquet"}
+        and path.is_file()
+        and path.resolve().is_relative_to(root)
     ]
     return sorted(files, key=lambda item: str(item.relative_to(session_path)).lower())
 
@@ -104,18 +107,32 @@ def _to_datetime(raw: str) -> datetime | None:
     return dt.astimezone(timezone.utc)
 
 
-def _extract_available_days(csv_path: Path, days: set[str]) -> None:
+def _time_column(names: Sequence[str]) -> int | None:
+    for label in ("timestamp", "datetime", "date", "time"):
+        for index, name in enumerate(names):
+            if label in name.lower():
+                return index
+    return None
+
+
+def _extract_available_days(path: Path, days: set[str]) -> None:
     try:
-        with csv_path.open("r", encoding="utf-8", newline="") as handle:
+        if path.suffix.lower() == ".parquet":
+            with parquet.ParquetFile(path) as source:
+                names = source.schema_arrow.names
+                col = _time_column(names)
+                if col is not None:
+                    for batch in source.iter_batches(columns=[names[col]]):
+                        for value in batch.column(0).to_pylist():
+                            if value is not None and (stamp := _to_datetime(str(value))):
+                                days.add(stamp.date().isoformat())
+            return
+        with path.open("r", encoding="utf-8", newline="") as handle:
             reader = csv.reader(handle)
             header = next(reader, None)
             if not header:
                 return
-            ts_index = 0
-            for index, name in enumerate(header):
-                if "timestamp" in str(name).lower() or "time" in str(name).lower() or "date" in str(name).lower():
-                    ts_index = index
-                    break
+            ts_index = _time_column(header) or 0
             for row in reader:
                 if ts_index >= len(row):
                     continue
@@ -123,7 +140,7 @@ def _extract_available_days(csv_path: Path, days: set[str]) -> None:
                 if dt is None:
                     continue
                 days.add(dt.date().isoformat())
-    except OSError:
+    except (OSError, pa.ArrowInvalid):
         return
 
 
@@ -162,30 +179,33 @@ def _media_type_for(path: Path) -> str:
 
 
 def index_simulation_data(job_id: str, session: str | None = "latest") -> dict:
-    root = _job_simulation_root(job_id)
+    root = current_artifact_dir(_job_root(job_id)) / "results" / "simulation_data"
     selected_session, session_path = _select_session(root, session)
-    csv_files = _iter_csv_files(session_path)
+    data_files = _iter_data_files(session_path)
 
     available_days: set[str] = set()
-    for csv_file in csv_files:
-        _extract_available_days(csv_file, available_days)
+    for file in data_files:
+        _extract_available_days(file, available_days)
 
     return {
         "root_path": str(session_path),
         "session": selected_session,
-        "files": [str(path.relative_to(session_path)).replace("\\", "/") for path in csv_files],
+        "files": [path.relative_to(session_path).as_posix() for path in data_files],
         "available_days": sorted(available_days),
     }
 
 
-def read_simulation_data_file(job_id: str, relative_path: str, session: str | None = "latest") -> tuple[bytes, str]:
+def read_simulation_data_file(
+    job_id: str, relative_path: str, session: str | None = "latest", representation: str = "original",
+) -> tuple[bytes, str]:
     rel = _normalise_relative_path(relative_path)
     job_root = _job_root(job_id)
     if not job_root.exists() or not job_root.is_dir():
         raise HTTPException(status_code=404, detail="No job data found for this job")
 
     session_path: Path | None = None
-    sim_root = job_root / "results" / "simulation_data"
+    artifact_root = current_artifact_dir(job_root)
+    sim_root = artifact_root / "results" / "simulation_data"
     if sim_root.exists() and sim_root.is_dir():
         try:
             _, session_path = _select_session(sim_root, session)
@@ -199,11 +219,19 @@ def read_simulation_data_file(job_id: str, relative_path: str, session: str | No
     if session_path is not None:
         target = _resolve_target_within(session_path, rel)
     if target is None:
+        target = _resolve_target_within(artifact_root, rel)
+    if target is None and artifact_root != job_root and rel.parts[0] in {".worker", "attempts", "latest_attempt.json"}:
         target = _resolve_target_within(job_root, rel)
     if target is None:
         raise HTTPException(status_code=404, detail="Simulation data file not found")
 
     try:
+        if representation == "csv" and target.suffix.lower() == ".parquet":
+            with parquet.ParquetFile(target) as source, pa.BufferOutputStream() as buffer:
+                with arrow_csv.CSVWriter(buffer, source.schema_arrow) as writer:
+                    for batch in source.iter_batches():
+                        writer.write_batch(batch)
+                return buffer.getvalue().to_pybytes(), "text/csv"
         return target.read_bytes(), _media_type_for(target)
-    except OSError as exc:
+    except (OSError, pa.ArrowException) as exc:
         raise HTTPException(status_code=500, detail=f"Failed to read file: {exc}")

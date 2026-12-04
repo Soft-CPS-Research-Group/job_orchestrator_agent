@@ -1,10 +1,12 @@
 import json
 import os
 import re
+from pathlib import Path
 
 import yaml
 
 from app.config import settings
+from app.utils.attempt_artifacts import current_artifact_dir
 
 
 def _safe_config_filename(file_name: str) -> str:
@@ -25,8 +27,9 @@ def save_config_dict(config: dict, file_name: str) -> str:
     return safe_file_name
 
 
-def collect_results(job_id: str):
-    path = os.path.join(settings.JOBS_DIR, job_id, "results", "result.json")
+def collect_results(job_id: str, *, artifact_dir: Path | None = None):
+    root = artifact_dir if artifact_dir is not None else current_artifact_dir(Path(settings.JOBS_DIR) / job_id)
+    path = root / "results" / "result.json"
     if os.path.exists(path):
         with open(path, encoding="utf-8") as handle:
             return json.load(handle)
@@ -34,7 +37,8 @@ def collect_results(job_id: str):
 
 
 def read_progress(job_id: str):
-    path = os.path.join(settings.JOBS_DIR, job_id, "progress", "progress.json")
+    root = current_artifact_dir(Path(settings.JOBS_DIR) / job_id)
+    path = root / "progress" / "progress.json"
     if os.path.exists(path):
         with open(path, encoding="utf-8") as handle:
             return json.load(handle)

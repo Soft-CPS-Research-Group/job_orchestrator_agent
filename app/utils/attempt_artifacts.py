@@ -3,8 +3,10 @@
 Only negotiated on the first dispatch. Historical executions keep their existing
 layout; no live legacy writer is redirected into a new attempt's directory.
 """
+import json
 import os
 from pathlib import Path
+import re
 import shutil
 import yaml
 
@@ -13,6 +15,25 @@ from app.config import settings
 CAPABILITY = 'attempt_artifacts_v1'
 DIRECTORIES = ('bundle', 'results', 'progress', 'logs', 'checkpoints')
 FILES = ('config.resolved.yaml', 'job_info.json')
+
+
+def current_artifact_dir(job_dir: Path) -> Path:
+    """Resolve the runner's nested attempt while preserving the Docker current view."""
+    if any((job_dir / name).is_symlink() for name in ('results', 'progress')):
+        return job_dir
+    try:
+        pointer = json.loads((job_dir / 'latest_attempt.json').read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        return job_dir
+    if not isinstance(pointer, dict) or pointer.get('job_id') != job_dir.name:
+        return job_dir
+    path = pointer.get('path')
+    if not isinstance(path, str) or re.fullmatch(r'attempts/[0-9a-f]{32}', path) is None:
+        return job_dir
+    target = job_dir / path
+    if target.is_dir() and target.resolve() == job_dir.resolve() / path:
+        return target
+    return job_dir
 
 
 def prepare(job_id, attempt):
