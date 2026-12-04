@@ -1,6 +1,9 @@
 import os
+import json
 from pathlib import Path
 
+import pyarrow as pa
+from pyarrow import parquet
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
@@ -130,3 +133,48 @@ def test_simulation_data_rejects_path_traversal(sim_client):
 def test_simulation_data_404_when_missing_job(sim_client):
     resp = sim_client.post("/simulation-data/index", json={"job_id": "missing-job", "session": "latest"})
     assert resp.status_code == 404
+
+
+def test_union_artifacts_resolve_to_the_same_attempt(sim_client):
+    from app.config import settings
+    from app.utils.file_utils import read_progress
+
+    job = Path(settings.JOBS_DIR) / "union-job"
+    attempt = "attempts/" + "a" * 32
+    session = job / attempt / "results" / "simulation_data" / "evaluation"
+    session.mkdir(parents=True)
+    _write_csv(job / "latest_attempt.json", json.dumps({"path": attempt, "job_id": job.name}))
+    _write_csv(job / "results" / "simulation_data" / "old.csv", "timestamp,value\n0,99\n")
+    _write_csv(job / attempt / "progress" / "progress.json", '{"phase": "evaluation"}')
+    _write_csv(job / "progress" / "progress.json", '{"phase": "previous"}')
+    path = session / "exported_data_community_ep0_part00000.parquet"
+    parquet.write_table(pa.table({"timestamp": ["2026-04-04T00:00:00Z"], "power": [1.5]}), path)
+    body = {"job_id": job.name}
+    response = sim_client.post("/simulation-data/index", json=body)
+    assert response.status_code == 200
+    assert response.json()["files"] == [path.name]
+    assert response.json()["available_days"] == ["2026-04-04"]
+    assert read_progress(job.name)["phase"] == "evaluation"
+    response = sim_client.post(
+        "/simulation-data/file", json={**body, "relative_path": path.name, "representation": "csv"}
+    )
+    assert response.status_code == 200
+    assert response.headers["content-type"].startswith("text/csv")
+    assert "2026-04-04T00:00:00Z" in response.text and "1.5" in response.text
+    response = sim_client.post("/simulation-data/file", json={**body, "relative_path": path.name})
+    assert response.content == path.read_bytes()
+    assert sim_client.post("/simulation-data/file", json={**body, "relative_path": "results/simulation_data/old.csv"}).status_code == 404
+
+
+def test_attempt_pointer_cannot_resolve_to_another_job(tmp_path):
+    from app.utils.attempt_artifacts import current_artifact_dir
+
+    job = tmp_path / "job-a"
+    attempts = job / "attempts"
+    attempts.mkdir(parents=True)
+    outside = tmp_path / "job-b"
+    outside.mkdir()
+    token = "b" * 32
+    (attempts / token).symlink_to(outside, target_is_directory=True)
+    _write_csv(job / "latest_attempt.json", json.dumps({"path": f"attempts/{token}", "job_id": job.name}))
+    assert current_artifact_dir(job) == job

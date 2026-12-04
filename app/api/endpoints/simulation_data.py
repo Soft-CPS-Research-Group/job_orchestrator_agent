@@ -20,5 +20,6 @@ async def simulation_data_file(payload: SimulationDataFileRequest):
         job_id=payload.job_id,
         relative_path=payload.relative_path,
         session=payload.session,
+        representation=payload.representation,
     )
     return Response(content=content, media_type=media_type)

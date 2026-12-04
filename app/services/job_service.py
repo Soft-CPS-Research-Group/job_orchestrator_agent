@@ -15,6 +15,7 @@ from app.config import settings
 from app.models.job import JobLaunchRequest
 from app.services import email_notification_service, job_organization_service
 from app.utils import job_utils, file_utils, sql_store
+from app.utils.attempt_artifacts import current_artifact_dir
 from app.status import JobStatus, can_transition
 
 # In-memory cache of tracked jobs for fast access and testability
@@ -2814,18 +2815,11 @@ def _host_status_snapshot() -> dict[str, dict]:
     return snapshot
 
 
-def _job_results_root(job_id: str) -> Path:
-    return Path(settings.JOBS_DIR) / job_id / "results"
-
-
-def _simulation_data_root(job_id: str) -> Path:
-    return _job_results_root(job_id) / "simulation_data"
-
-
 def _latest_simulation_session_path(sim_root: Path) -> tuple[str | None, Path | None]:
     if not sim_root.exists() or not sim_root.is_dir():
         return None, None
-    directories = [item for item in sim_root.iterdir() if item.is_dir()]
+    base = sim_root.resolve()
+    directories = [item for item in sim_root.iterdir() if item.is_dir() and item.resolve().is_relative_to(base)]
     if directories:
         latest = sorted(directories, key=lambda item: item.stat().st_mtime)[-1]
         return latest.name, latest
@@ -2834,9 +2828,9 @@ def _latest_simulation_session_path(sim_root: Path) -> tuple[str | None, Path | 
 
 def _resolve_kpi_source(result_payload: dict, sim_session_path: Path | None) -> str:
     if sim_session_path and sim_session_path.exists():
-        for candidate in sim_session_path.rglob("exported_kpis.csv"):
-            if candidate.is_file():
-                return "simulation_data/exported_kpis.csv"
+        for name in ("exported_kpis.csv", "exported_kpis.parquet"):
+            if any(path.is_file() for path in sim_session_path.rglob(name)):
+                return f"simulation_data/{name}"
     evaluation = result_payload.get("evaluation")
     if isinstance(evaluation, dict) and isinstance(evaluation.get("kpis"), dict):
         return "result.evaluation.kpis"
@@ -2845,8 +2839,8 @@ def _resolve_kpi_source(result_payload: dict, sim_session_path: Path | None) -> 
     return "unknown"
 
 
-def _simulation_data_metadata(job_id: str, result_payload: dict) -> dict:
-    sim_root = _simulation_data_root(job_id)
+def _simulation_data_metadata(artifact_dir: Path, result_payload: dict) -> dict:
+    sim_root = artifact_dir / "results" / "simulation_data"
     session_name, session_path = _latest_simulation_session_path(sim_root)
     simulation_data_available = bool(session_path and session_path.exists())
     kpi_source = _resolve_kpi_source(result_payload, session_path)
@@ -3176,10 +3170,11 @@ def get_status(job_id: str):
 
 
 def get_result(job_id: str):
-    payload = file_utils.collect_results(job_id)
+    artifact_dir = current_artifact_dir(Path(_job_dir(job_id)))
+    payload = file_utils.collect_results(job_id, artifact_dir=artifact_dir)
     if not isinstance(payload, dict):
         payload = {"result": payload}
-    payload.update(_simulation_data_metadata(job_id, payload))
+    payload.update(_simulation_data_metadata(artifact_dir, payload))
     return payload
 
 def get_progress(job_id: str):
