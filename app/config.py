@@ -84,7 +84,9 @@ class Settings(BaseSettings):
     MLFLOW_TRACKING_URI: str | None = None
     DEUCALION_MLFLOW_TRACKING_URI: str = "file:/data/mlflow/mlruns"
     MLFLOW_UI_BASE_URL: str | None = None
-    UI_BASE_URL: str | None = "http://193.136.62.78:3000"
+    # Base URL of the web UI used for job links in notification e-mails.
+    # Unset by default: e-mails then omit the link. Set UI_BASE_URL in the environment.
+    UI_BASE_URL: str | None = None
     UI_LINK_NETWORK_NOTICE: str | None = "Este link so abre se estiveres ligado a VPN/rede ISEP."
 
     JOB_EMAIL_NOTIFICATIONS_ENABLED: bool = True
@@ -106,29 +108,12 @@ class Settings(BaseSettings):
         "stopped",
         "canceled",
     ]
-    JOB_EMAIL_SUBMITTER_EMAILS: dict[str, str] = {
-        "tiago": "calof@isep.ipp.pt",
-        "tiago fonseca": "calof@isep.ipp.pt",
-        "calof": "calof@isep.ipp.pt",
-        "codex": "calof@isep.ipp.pt",
-        "pedro monteiro": "1211076@isep.ipp.pt",
-        "pedro alves monteiro": "1211076@isep.ipp.pt",
-        "pedro.monteiro@energaize.io": "1211076@isep.ipp.pt",
-        "gustavo": "1211061@isep.ipp.pt",
-        "gustavo jorge": "1211061@isep.ipp.pt",
-        "gustavo nuno chaves jorge": "1211061@isep.ipp.pt",
-        "gustavo.jorge@energaize.io": "1211061@isep.ipp.pt",
-    }
-    JOB_EMAIL_SUBMITTER_NAMES: dict[str, str] = {
-        "codex": "Tiago Fonseca",
-        "pedro monteiro": "Pedro Monteiro",
-        "pedro alves monteiro": "Pedro Alves Monteiro",
-        "pedro.monteiro@energaize.io": "Pedro Alves Monteiro",
-        "gustavo": "Gustavo Nuno Chaves Jorge",
-        "gustavo jorge": "Gustavo Nuno Chaves Jorge",
-        "gustavo nuno chaves jorge": "Gustavo Nuno Chaves Jorge",
-        "gustavo.jorge@energaize.io": "Gustavo Nuno Chaves Jorge",
-    }
+    # Deployment-specific submitter maps, empty by default. Set them in the environment
+    # as JSON objects (see .env.example).
+    # Submitter name (case-insensitive) -> notification e-mail address.
+    JOB_EMAIL_SUBMITTER_EMAILS: dict[str, str] = {}
+    # Submitter name (case-insensitive) -> display name shown in the UI and e-mails.
+    JOB_EMAIL_SUBMITTER_NAMES: dict[str, str] = {}
 
     ACCEPTABLE_GAP_IN_MINUTES: int = 60
 
@@ -187,9 +172,6 @@ class Settings(BaseSettings):
         "http://127.0.0.1:5173",
         "http://127.0.0.1:8006",
         "http://127.0.0.1:8011",
-        "http://193.136.62.78:3000",
-        "http://193.136.62.78:8006",
-        "http://193.136.62.78:8011",
         "https://softcps.dei.isep.ipp.pt:3001",
         "https://softcps.dei.isep.ipp.pt:8011",
     ]

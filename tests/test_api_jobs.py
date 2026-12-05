@@ -309,7 +309,7 @@ def test_run_simulation_allows_job_name_and_submitted_by(api_client, monkeypatch
             "config_path": "named.yaml",
             "target_host": "worker-a",
             "job_name": "My custom job",
-            "submitted_by": "tiago@energaize.io",
+            "submitted_by": "alice@company.example",
         },
     )
     assert response.status_code == 200
@@ -318,11 +318,11 @@ def test_run_simulation_allows_job_name_and_submitted_by(api_client, monkeypatch
     jobs = api_client.get("/jobs").json()
     target = next(item for item in jobs if item["job_id"] == job_id)
     assert target["job_info"]["job_name"] == "My custom job"
-    assert target["job_info"]["submitted_by"] == "tiago@energaize.io"
+    assert target["job_info"]["submitted_by"] == "alice@company.example"
 
     queue = api_client.get("/queue").json()
     queued = next(item for item in queue if item["job_id"] == job_id)
-    assert queued["submitted_by"] == "tiago@energaize.io"
+    assert queued["submitted_by"] == "alice@company.example"
 
 
 def test_run_simulation_accepts_custom_image(api_client, monkeypatch):

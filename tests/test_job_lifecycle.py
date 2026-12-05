@@ -2031,7 +2031,7 @@ def test_launch_non_deucalion_does_not_validate_sif(monkeypatch):
 
 def test_deucalion_dispatch_uses_local_mlflow_tracking_uri():
     settings.AVAILABLE_HOSTS = ["deucalion", "worker-a"]
-    settings.MLFLOW_TRACKING_URI = "http://193.136.62.78:5000"
+    settings.MLFLOW_TRACKING_URI = "http://mlflow.example:5000"
     settings.DEUCALION_MLFLOW_TRACKING_URI = "file:/data/mlflow/mlruns"
 
     result = asyncio.run(
@@ -2063,7 +2063,7 @@ def test_deucalion_dispatch_uses_local_mlflow_tracking_uri():
     dispatched_server = job_service.agent_next_job("worker-a")
     assert dispatched_server is not None
     assert dispatched_server["job_id"] == result_server["job_id"]
-    assert dispatched_server["env"]["MLFLOW_TRACKING_URI"] == "http://193.136.62.78:5000"
+    assert dispatched_server["env"]["MLFLOW_TRACKING_URI"] == "http://mlflow.example:5000"
 
 
 def test_agent_flow_updates_status_and_info():
