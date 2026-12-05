@@ -312,3 +312,28 @@ def test_publish_email_request_declares_queue_and_requires_routing(monkeypatch):
     assert publish_call["exchange"] == ""
     assert publish_call["routing_key"] == "email_requests"
     assert publish_call["mandatory"] is True
+
+
+def test_startup_warning_names_unset_deployment_settings(monkeypatch, capsys):
+    monkeypatch.setattr(settings, "JOB_EMAIL_NOTIFICATIONS_ENABLED", True)
+    monkeypatch.setattr(settings, "UI_BASE_URL", None)
+    monkeypatch.setattr(settings, "JOB_EMAIL_SUBMITTER_EMAILS", {})
+
+    email_notification_service.warn_about_unset_deployment_settings()
+
+    output = capsys.readouterr().out
+    assert "UI_BASE_URL" in output
+    assert "JOB_EMAIL_SUBMITTER_EMAILS" in output
+    assert "JOB_EMAIL_SUBMITTER_NAMES" not in output
+
+
+def test_startup_warning_is_silent_when_configured_or_disabled(monkeypatch, capsys):
+    monkeypatch.setattr(settings, "JOB_EMAIL_NOTIFICATIONS_ENABLED", True)
+    monkeypatch.setattr(settings, "UI_BASE_URL", "https://ui.example")
+    assert email_notification_service.unset_deployment_settings() == []
+
+    monkeypatch.setattr(settings, "JOB_EMAIL_NOTIFICATIONS_ENABLED", False)
+    monkeypatch.setattr(settings, "UI_BASE_URL", None)
+    monkeypatch.setattr(settings, "JOB_EMAIL_SUBMITTER_EMAILS", {})
+    email_notification_service.warn_about_unset_deployment_settings()
+    assert capsys.readouterr().out == ""
