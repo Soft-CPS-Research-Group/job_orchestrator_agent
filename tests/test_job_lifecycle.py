@@ -1449,9 +1449,9 @@ def test_deucalion_does_not_pick_unpinned_jobs():
 
 
 def test_unpinned_gpu_job_skips_cpu_worker_and_waits_for_gpu_worker():
-    settings.AVAILABLE_HOSTS = ["server", "tiago-laptop"]
+    settings.AVAILABLE_HOSTS = ["server", "laptop-01"]
     job_service.record_host_heartbeat("server", {"executor": "docker", "gpu_enabled": False})
-    job_service.record_host_heartbeat("tiago-laptop", {"executor": "docker", "gpu_enabled": True})
+    job_service.record_host_heartbeat("laptop-01", {"executor": "docker", "gpu_enabled": True})
 
     config_payload = {
         "experiment": {"name": "GpuAuto", "run_name": "NeedsCuda"},
@@ -1472,16 +1472,16 @@ def test_unpinned_gpu_job_skips_cpu_worker_and_waits_for_gpu_worker():
     assert job_service.agent_next_job("server") is None
     assert queue_file.exists()
 
-    dispatched = job_service.agent_next_job("tiago-laptop")
+    dispatched = job_service.agent_next_job("laptop-01")
     assert dispatched is not None
     assert dispatched["job_id"] == job_id
     assert not queue_file.exists()
 
 
 def test_any_gpu_job_skips_cpu_worker_even_without_gpu_config():
-    settings.AVAILABLE_HOSTS = ["server", "tiago-laptop", "deucalion"]
+    settings.AVAILABLE_HOSTS = ["server", "laptop-01", "deucalion"]
     job_service.record_host_heartbeat("server", {"executor": "docker", "gpu_enabled": False})
-    job_service.record_host_heartbeat("tiago-laptop", {"executor": "docker", "gpu_enabled": True})
+    job_service.record_host_heartbeat("laptop-01", {"executor": "docker", "gpu_enabled": True})
     job_service.record_host_heartbeat("deucalion", {"executor": "deucalion"})
 
     result = asyncio.run(
@@ -1500,7 +1500,7 @@ def test_any_gpu_job_skips_cpu_worker_even_without_gpu_config():
     assert job_service.agent_next_job("deucalion") is None
     assert job_service.agent_next_job("server") is None
 
-    dispatched = job_service.agent_next_job("tiago-laptop")
+    dispatched = job_service.agent_next_job("laptop-01")
     assert dispatched is not None
     assert dispatched["job_id"] == job_id
     assert dispatched["target_worker_profile"] == "gpu"
@@ -1750,9 +1750,9 @@ def test_attempt_validation_and_requeue_are_atomic(monkeypatch):
 
 
 def test_any_cpu_job_skips_gpu_worker():
-    settings.AVAILABLE_HOSTS = ["server", "tiago-laptop"]
+    settings.AVAILABLE_HOSTS = ["server", "laptop-01"]
     job_service.record_host_heartbeat("server", {"executor": "docker", "gpu_enabled": False})
-    job_service.record_host_heartbeat("tiago-laptop", {"executor": "docker", "gpu_enabled": True})
+    job_service.record_host_heartbeat("laptop-01", {"executor": "docker", "gpu_enabled": True})
 
     result = asyncio.run(
         job_service.launch_simulation(
@@ -1766,7 +1766,7 @@ def test_any_cpu_job_skips_gpu_worker():
     queue_file = Path(settings.QUEUE_DIR) / f"{job_id}.json"
     assert queue_file.exists()
 
-    assert job_service.agent_next_job("tiago-laptop") is None
+    assert job_service.agent_next_job("laptop-01") is None
 
     dispatched = job_service.agent_next_job("server")
     assert dispatched is not None
@@ -1794,7 +1794,7 @@ def test_target_worker_profile_rejects_explicit_host():
 
 
 def test_any_cpu_rejects_config_that_requires_gpu():
-    settings.AVAILABLE_HOSTS = ["server", "tiago-laptop"]
+    settings.AVAILABLE_HOSTS = ["server", "laptop-01"]
 
     with pytest.raises(HTTPException) as exc:
         asyncio.run(
@@ -1835,9 +1835,9 @@ def test_explicit_cpu_host_rejects_config_that_requires_gpu():
 
 
 def test_automatic_dispatch_detects_cuda_required_alias():
-    settings.AVAILABLE_HOSTS = ["server", "tiago-laptop"]
+    settings.AVAILABLE_HOSTS = ["server", "laptop-01"]
     job_service.record_host_heartbeat("server", {"executor": "docker", "gpu_enabled": False})
-    job_service.record_host_heartbeat("tiago-laptop", {"executor": "docker", "gpu_enabled": True})
+    job_service.record_host_heartbeat("laptop-01", {"executor": "docker", "gpu_enabled": True})
 
     result = asyncio.run(
         job_service.launch_simulation(
@@ -1855,7 +1855,7 @@ def test_automatic_dispatch_detects_cuda_required_alias():
 
     assert job_service.agent_next_job("server") is None
 
-    dispatched = job_service.agent_next_job("tiago-laptop")
+    dispatched = job_service.agent_next_job("laptop-01")
     assert dispatched is not None
     assert dispatched["job_id"] == job_id
     assert not queue_file.exists()
@@ -2554,17 +2554,17 @@ def test_mark_stale_running_preserved_while_worker_heartbeat_reports_active(monk
 
 
 def test_mark_stale_remote_running_uses_remote_grace(monkeypatch):
-    settings.AVAILABLE_HOSTS = ["tiago-laptop"]
+    settings.AVAILABLE_HOSTS = ["laptop-01"]
     monkeypatch.setattr(settings, "JOB_STATUS_TTL", 1)
     monkeypatch.setattr(settings, "HOST_HEARTBEAT_TTL", 1)
     monkeypatch.setattr(settings, "WORKER_STALE_GRACE_SECONDS", 1)
-    monkeypatch.setattr(settings, "REMOTE_WORKER_HOSTS", ["tiago-laptop"])
+    monkeypatch.setattr(settings, "REMOTE_WORKER_HOSTS", ["laptop-01"])
     monkeypatch.setattr(settings, "REMOTE_WORKER_STALE_GRACE_SECONDS", 60)
 
     job_id = "job-remote-running-heartbeat"
     job_service.jobs[job_id] = {
         "job_id": job_id,
-        "target_host": "tiago-laptop",
+        "target_host": "laptop-01",
         "status": JobStatus.RUNNING.value,
     }
     job_utils.save_job(job_id, job_service.jobs[job_id])
@@ -2579,7 +2579,7 @@ def test_mark_stale_remote_running_uses_remote_grace(monkeypatch):
             }
         )
     )
-    job_service.host_heartbeats["tiago-laptop"] = {
+    job_service.host_heartbeats["laptop-01"] = {
         "last_seen": time.time() - 20,
         "info": {
             "active_job_id": job_id,
@@ -2597,17 +2597,17 @@ def test_mark_stale_remote_running_uses_remote_grace(monkeypatch):
 
 
 def test_mark_stale_remote_running_fails_after_remote_grace(monkeypatch):
-    settings.AVAILABLE_HOSTS = ["tiago-laptop"]
+    settings.AVAILABLE_HOSTS = ["laptop-01"]
     monkeypatch.setattr(settings, "JOB_STATUS_TTL", 1)
     monkeypatch.setattr(settings, "HOST_HEARTBEAT_TTL", 1)
     monkeypatch.setattr(settings, "WORKER_STALE_GRACE_SECONDS", 1)
-    monkeypatch.setattr(settings, "REMOTE_WORKER_HOSTS", ["tiago-laptop"])
+    monkeypatch.setattr(settings, "REMOTE_WORKER_HOSTS", ["laptop-01"])
     monkeypatch.setattr(settings, "REMOTE_WORKER_STALE_GRACE_SECONDS", 30)
 
     job_id = "job-remote-running-expired"
     job_service.jobs[job_id] = {
         "job_id": job_id,
-        "target_host": "tiago-laptop",
+        "target_host": "laptop-01",
         "status": JobStatus.RUNNING.value,
     }
     job_utils.save_job(job_id, job_service.jobs[job_id])
@@ -2622,7 +2622,7 @@ def test_mark_stale_remote_running_fails_after_remote_grace(monkeypatch):
             }
         )
     )
-    job_service.host_heartbeats["tiago-laptop"] = {
+    job_service.host_heartbeats["laptop-01"] = {
         "last_seen": time.time() - 120,
         "info": {
             "active_job_id": job_id,

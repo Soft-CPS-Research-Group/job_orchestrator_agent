@@ -879,7 +879,7 @@ def test_deucalion_diagnostics_endpoint(api_client, monkeypatch):
         "deucalion",
         {
             "worker_version": "0.4.1",
-            "budget": {"accounts": [{"account": "f202508843cpcaa0g"}]},
+            "budget": {"accounts": [{"account": "example-allocation"}]},
             "budget_refreshed_at": 1_783_299_900.0,
         },
     )
