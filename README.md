@@ -1,5 +1,7 @@
 # OPEVA Job Orchestrator
 
+**New installation?** Follow [Getting started with Batuta](docs/getting-started.md) to install the Job Orchestrator on one machine, start Worker Agents on a lab computer, a laptop over a VPN, a cloud GPU service or a Slurm supercomputer, and submit a first job.
+
 The Orchestrator accepts jobs, queues them, dispatches them to compatible workers and makes their status, logs and artifacts available. It does not run the simulator itself. AI Training is one execution client: it owns workspaces, dataset versions and experiment configurations. Workers need access to the Orchestrator and their execution inputs, not to Training or its database.
 
 ## Submit and follow a job
