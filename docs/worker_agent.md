@@ -14,10 +14,10 @@ are documented in [Job storage and lifecycle](jobs.md).
 - Automatic GPU jobs are only dispatched to workers whose heartbeat advertises
   GPU support. Workers should set `info.gpu_enabled=true` (or another supported
   GPU flag such as `has_gpu`/`cuda_available`) when they can run CUDA/GPU jobs.
-- Special case: worker `deucalion` is strict and only receives jobs explicitly
-  pinned to `target_host="deucalion"` (host required).
-- Worker `union-inesctec` advertises itself as GPU-only. It can be selected
-  explicitly with `target_host="union-inesctec"` or automatically with
+- Special case: the Slurm worker named by `SLURM_WORKER_ID` is strict and only
+  receives jobs explicitly pinned to it with `target_host` (host required).
+- Workers listed in `UNION_WORKER_HOSTS` are treated as GPU-only. They can be
+  selected explicitly with `target_host` or automatically with
   `target_worker_profile="gpu"`.
 - Workers listed in `PERSISTENT_RECOVERY_WORKER_HOSTS` may persist a durable
   `.worker/union.json` state. While that state is non-terminal, or its terminal
@@ -72,7 +72,7 @@ Poll `GET /api/agent/status/{job_id}` for stop requests.
   payloads. The orchestrator also accepts `worker_version` on every
   `/api/agent/job-status` request and exposes the latest status publication
   version in `/hosts` as `info.worker_version` and `info.last_status_worker_version`.
-- For Deucalion, `/hosts` also exposes `info.partition_limits`; UI clients can
+- For the Slurm worker, `/hosts` also exposes `info.partition_limits`; UI clients can
   use this to keep Slurm walltime controls aligned with server validation.
 - Hosts are reported as `online` if a heartbeat was received within
   `HOST_HEARTBEAT_TTL` seconds (default 60). Offline hosts remain visible so
