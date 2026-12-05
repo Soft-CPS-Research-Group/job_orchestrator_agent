@@ -202,7 +202,7 @@ def test_job_folders_and_archive_are_personal_metadata(api_client, monkeypatch):
     assert folder_response.status_code == 200
     folder_id = folder_response.json()["folder_id"]
     assert api_client.get("/job-folders", params={"owner": "Gustavo Santos"}).json()[0]["folder_id"] == folder_id
-    assert api_client.get("/job-folders", params={"owner": "Tiago Fonseca"}).json() == []
+    assert api_client.get("/job-folders", params={"owner": "Example Researcher 1"}).json() == []
 
     move_response = api_client.put(
         f"/job/{job_id}/folder",
@@ -221,7 +221,7 @@ def test_job_folders_and_archive_are_personal_metadata(api_client, monkeypatch):
         job_service._force_status(job_id, "finished")
     wrong_owner = api_client.post(
         f"/job/{job_id}/archive",
-        json={"owner": "Tiago Fonseca"},
+        json={"owner": "Example Researcher 1"},
     )
     assert wrong_owner.status_code == 403
 
@@ -270,7 +270,7 @@ def test_job_info_exposes_result_storage_manifest(api_client, monkeypatch):
         json={
             "config": {"experiment": {"name": "Storage", "run_name": "Run"}},
             "target_host": "worker-a",
-            "submitted_by": "Tiago Fonseca",
+            "submitted_by": "Example Researcher 1",
         },
     )
     job_id = response.json()["job_id"]
@@ -309,7 +309,7 @@ def test_run_simulation_allows_job_name_and_submitted_by(api_client, monkeypatch
             "config_path": "named.yaml",
             "target_host": "worker-a",
             "job_name": "My custom job",
-            "submitted_by": "tiago@energaize.io",
+            "submitted_by": "alice@company.example",
         },
     )
     assert response.status_code == 200
@@ -318,11 +318,11 @@ def test_run_simulation_allows_job_name_and_submitted_by(api_client, monkeypatch
     jobs = api_client.get("/jobs").json()
     target = next(item for item in jobs if item["job_id"] == job_id)
     assert target["job_info"]["job_name"] == "My custom job"
-    assert target["job_info"]["submitted_by"] == "tiago@energaize.io"
+    assert target["job_info"]["submitted_by"] == "alice@company.example"
 
     queue = api_client.get("/queue").json()
     queued = next(item for item in queue if item["job_id"] == job_id)
-    assert queued["submitted_by"] == "tiago@energaize.io"
+    assert queued["submitted_by"] == "alice@company.example"
 
 
 def test_run_simulation_accepts_custom_image(api_client, monkeypatch):
@@ -623,28 +623,33 @@ def test_ops_stop_endpoint(api_client, monkeypatch):
     assert status_payload["stop_reason"] == "ops_manual_stop"
 
 
-def test_union_authentication_command_round_trip(api_client):
-    requested = api_client.post("/ops/workers/union-inesctec/authenticate")
+def test_union_authentication_command_round_trip(api_client, monkeypatch):
+    from app.config import settings
+
+    monkeypatch.setattr(settings, "AVAILABLE_HOSTS", ["cloud-a"])
+    monkeypatch.setattr(settings, "UNION_WORKER_HOSTS", ["cloud-a"])
+    requested = api_client.post("/ops/workers/cloud-a/authenticate")
     assert requested.status_code == 200
     command = requested.json()
     assert command["action"] == "union_authenticate"
 
     delivered = api_client.post(
         "/api/agent/worker-command",
-        json={"worker_id": "union-inesctec"},
+        json={"worker_id": "cloud-a"},
     )
     assert delivered.status_code == 200
     assert delivered.json()["request_id"] == command["request_id"]
 
     empty = api_client.post(
         "/api/agent/worker-command",
-        json={"worker_id": "union-inesctec"},
+        json={"worker_id": "cloud-a"},
     )
     assert empty.json() == {}
 
 
-def test_union_result_recovery_command_does_not_requeue_compute(api_client):
+def test_union_result_recovery_command_does_not_requeue_compute(api_client, monkeypatch):
     from app.config import settings
+    monkeypatch.setattr(settings, "UNION_WORKER_HOSTS", ["cloud-a"])
     from app.services import job_service
     from app.status import JobStatus
     from app.utils import job_utils
@@ -654,8 +659,8 @@ def test_union_result_recovery_command_does_not_requeue_compute(api_client):
     metadata = {
         "job_id": job_id,
         "status": JobStatus.FAILED.value,
-        "target_host": "union-inesctec",
-        "preferred_host": "union-inesctec",
+        "target_host": "cloud-a",
+        "preferred_host": "cloud-a",
         "details": {
             "union_phase": "ActionPhase.SUCCEEDED",
             "compute_succeeded": True,
@@ -697,14 +702,15 @@ def test_union_result_recovery_command_does_not_requeue_compute(api_client):
 
     command = api_client.post(
         "/api/agent/worker-command",
-        json={"worker_id": "union-inesctec"},
+        json={"worker_id": "cloud-a"},
     ).json()
     assert command["action"] == "union_recover_job"
     assert command["job_id"] == job_id
 
 
-def test_union_result_recovery_rejects_failed_compute(api_client):
+def test_union_result_recovery_rejects_failed_compute(api_client, monkeypatch):
     from app.config import settings
+    monkeypatch.setattr(settings, "UNION_WORKER_HOSTS", ["cloud-a"])
     from app.services import job_service
     from app.status import JobStatus
     from app.utils import job_utils
@@ -713,7 +719,7 @@ def test_union_result_recovery_rejects_failed_compute(api_client):
     metadata = {
         "job_id": job_id,
         "status": JobStatus.FAILED.value,
-        "target_host": "union-inesctec",
+        "target_host": "cloud-a",
     }
     job_service.jobs[job_id] = metadata
     job_utils.save_job(job_id, metadata)
@@ -873,7 +879,7 @@ def test_deucalion_diagnostics_endpoint(api_client, monkeypatch):
         "deucalion",
         {
             "worker_version": "0.4.1",
-            "budget": {"accounts": [{"account": "f202508843cpcaa0g"}]},
+            "budget": {"accounts": [{"account": "example-allocation"}]},
             "budget_refreshed_at": 1_783_299_900.0,
         },
     )

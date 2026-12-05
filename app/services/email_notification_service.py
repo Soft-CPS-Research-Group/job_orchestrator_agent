@@ -47,6 +47,34 @@ def _mapping_key(value: Any) -> str:
     return " ".join(str(value or "").strip().lower().split())
 
 
+def unset_deployment_settings() -> list[str]:
+    """Names of deployment-specific e-mail settings that are still empty.
+
+    These settings ship empty in the public repository. A deployment that sends
+    notification e-mails sets them in its environment or env file.
+    """
+    if not settings.JOB_EMAIL_NOTIFICATIONS_ENABLED:
+        return []
+    missing = []
+    if not settings.UI_BASE_URL:
+        missing.append("UI_BASE_URL")
+    if not settings.JOB_EMAIL_SUBMITTER_EMAILS:
+        missing.append("JOB_EMAIL_SUBMITTER_EMAILS")
+    if not settings.JOB_EMAIL_SUBMITTER_NAMES:
+        missing.append("JOB_EMAIL_SUBMITTER_NAMES")
+    return missing
+
+
+def warn_about_unset_deployment_settings() -> None:
+    missing = unset_deployment_settings()
+    if missing:
+        _email_debug(
+            "e-mail notifications are enabled but these settings are unset: "
+            + ", ".join(missing)
+            + ". Job links are omitted and only submitters that are e-mail addresses are notified."
+        )
+
+
 def _normalized_mapping(mapping: dict[str, str] | None) -> dict[str, str]:
     if not isinstance(mapping, dict):
         return {}
@@ -250,7 +278,7 @@ def build_job_status_email(
     title = _job_title(job, job_id)
     status_text = _STATUS_LABELS.get(status, status)
     url = _job_url(job_id)
-    subject = f"[EnergAIze] Job {status_text}: {title}"
+    subject = f"{settings.JOB_EMAIL_SUBJECT_PREFIX} Job {status_text}: {title}"
     message: dict[str, Any] = {
         "to": [recipient],
         "subject": subject,

@@ -33,7 +33,7 @@ _job_state_locks = weakref.WeakValueDictionary()
 def request_worker_authentication(worker_id: str) -> dict:
     if worker_id not in settings.AVAILABLE_HOSTS:
         raise HTTPException(404, f"Unknown worker: {worker_id}")
-    if worker_id != "union-inesctec":
+    if not _is_union_worker(worker_id):
         raise HTTPException(400, "Interactive authentication is only supported by the Union worker")
     command = {
         "action": "union_authenticate",
@@ -154,9 +154,10 @@ DEUCALION_PARTITION_LIMITS = (
     {"partition": "dev-a100-80", "architecture": "x86_64", "max_nodes": 1, "time_limit_seconds": 4 * 60 * 60},
     {"partition": "normal-a100-80", "architecture": "x86_64", "max_nodes": 4, "time_limit_seconds": 48 * 60 * 60},
 )
-DEUCALION_PARTITION_LIMITS_BY_NAME = {
-    row["partition"]: row for row in DEUCALION_PARTITION_LIMITS
-}
+def _slurm_partition_limits():
+    if settings.SLURM_PARTITION_LIMITS is not None:
+        return [row.model_dump(exclude_none=True) for row in settings.SLURM_PARTITION_LIMITS]
+    return DEUCALION_PARTITION_LIMITS if settings.SLURM_WORKER_ID == "deucalion" else ()
 
 _image_versions_cache: dict[str, dict] = {}
 _progress_eta_cache: dict[str, dict[str, Any]] = {}
@@ -1206,14 +1207,14 @@ def _queue_target_group(entry: dict, meta: dict) -> tuple[tuple[str, str], str, 
     if not isinstance(preferred, str) or not preferred.strip() or not require_host:
         return None
     host = preferred.strip()
-    if host == "deucalion":
+    if host == settings.SLURM_WORKER_ID:
         profile = _deucalion_job_profile(job_id, meta)
         return (host, profile), host, profile
     return (host, "default"), host, None
 
 
 def _queue_group_capacity(host: str, profile: str | None) -> int:
-    if host == "deucalion":
+    if host == settings.SLURM_WORKER_ID:
         limits = _deucalion_profile_limits()
         return max(0, int(limits.get(profile or "cpu", 0)))
 
@@ -1231,7 +1232,7 @@ def _queue_group_online(host: str, active_job_ids: list[str], *, now_ts: float) 
 
 
 def _queue_group_active_job_ids(host: str, profile: str | None) -> list[str]:
-    if host == "deucalion":
+    if host == settings.SLURM_WORKER_ID:
         return _deucalion_active_job_ids_by_profile().get(profile or "cpu", [])
     return _active_job_ids_for_host(host)
 
@@ -1627,7 +1628,8 @@ def _parse_slurm_time_limit_seconds(value: Any) -> int:
 
 def get_deucalion_partition_limits() -> dict:
     partitions = []
-    for row in DEUCALION_PARTITION_LIMITS:
+    limits = _slurm_partition_limits()
+    for row in limits:
         seconds = int(row["time_limit_seconds"])
         partitions.append(
             {
@@ -1637,7 +1639,7 @@ def get_deucalion_partition_limits() -> dict:
             }
         )
     return {
-        "source": DEUCALION_PARTITION_LIMIT_SOURCE,
+        "source": DEUCALION_PARTITION_LIMIT_SOURCE if limits is DEUCALION_PARTITION_LIMITS else None,
         "partitions": partitions,
     }
 
@@ -1647,22 +1649,22 @@ def _validate_deucalion_walltime_options(options: dict | None) -> None:
         return
     partition_raw = options.get("partition")
     partition = str(partition_raw).strip().lower() if partition_raw is not None else ""
+    limits = {row["partition"]: row for row in _slurm_partition_limits()}
+    limit = limits.get(partition)
+    if partition and limits and limit is None:
+        allowed = ", ".join(limits)
+        raise HTTPException(400, f"Unknown Slurm partition '{partition_raw}'. Allowed: {allowed}")
     if partition:
-        limit = DEUCALION_PARTITION_LIMITS_BY_NAME.get(partition)
-        if limit is None:
-            allowed = ", ".join(row["partition"] for row in DEUCALION_PARTITION_LIMITS)
-            raise HTTPException(400, f"Unknown Deucalion partition '{partition_raw}'. Allowed: {allowed}")
         options["partition"] = partition
-    else:
-        limit = None
 
+    gpu_partition = (limit or {}).get("gpu", _is_gpu_like_partition(partition))
     requested_gpus = _as_positive_int(options.get("gpus"))
-    if partition and _is_gpu_like_partition(partition):
+    if partition and gpu_partition:
         if "gpus" not in options:
             options["gpus"] = 1
         elif requested_gpus is None:
             raise HTTPException(400, f"deucalion_options.gpus must be > 0 for GPU partition '{partition}'")
-    elif partition and requested_gpus is not None and not _is_gpu_like_partition(partition):
+    elif partition and limit is not None and requested_gpus is not None:
         raise HTTPException(400, f"deucalion_options.gpus requires a GPU partition, got '{partition}'")
 
     time_limit = options.get("time") or options.get("time_limit")
@@ -1763,7 +1765,7 @@ def _job_requires_gpu(job_id: str, meta: dict | None = None) -> bool:
 
 
 def _worker_supports_gpu(worker_id: str) -> bool:
-    if worker_id == "deucalion" or _is_jetson_worker(worker_id) or _is_union_worker(worker_id):
+    if worker_id == settings.SLURM_WORKER_ID or _is_jetson_worker(worker_id) or _is_union_worker(worker_id):
         return True
     hb = host_heartbeats.get(worker_id)
     info = hb.get("info") if isinstance(hb, dict) else None
@@ -1846,7 +1848,7 @@ def _deucalion_active_job_ids_by_profile() -> dict[str, list[str]]:
     active: dict[str, list[tuple[str, float]]] = {"cpu": [], "gpu": []}
     for job_id, meta in jobs.items():
         host = meta.get("target_host") or meta.get("preferred_host")
-        if host != "deucalion":
+        if host != settings.SLURM_WORKER_ID:
             continue
         status = meta.get("status")
         if status in ACTIVE_JOB_STATUSES:
@@ -1933,13 +1935,13 @@ def _can_dispatch_to_worker(
     if target_worker_profile == "gpu" and not _worker_supports_gpu(worker_id):
         _LOGGER.info("Worker %s does not advertise GPU support; keeping GPU-targeted job %s queued", worker_id, job_id)
         return False
-    if target_worker_profile == "cpu" and _worker_supports_gpu(worker_id) and worker_id != "deucalion":
+    if target_worker_profile == "cpu" and _worker_supports_gpu(worker_id) and worker_id != settings.SLURM_WORKER_ID:
         _LOGGER.info("Worker %s advertises GPU support; keeping CPU-targeted job %s queued", worker_id, job_id)
         return False
     if _job_requires_gpu(job_id, meta) and not _worker_supports_gpu(worker_id):
         _LOGGER.info("Worker %s does not advertise GPU support; keeping GPU job %s queued", worker_id, job_id)
         return False
-    if worker_id == "deucalion":
+    if worker_id == settings.SLURM_WORKER_ID:
         try:
             _validate_deucalion_sif_tag_available(_normalize_image_tag(meta.get("image_tag")))
         except HTTPException as exc:
@@ -2434,7 +2436,7 @@ def _dockerhub_repository_diagnostic(repository: Optional[str], limit: int = 5) 
 def _status_stale_ttl(meta: dict, status: str) -> int:
     ttl = int(settings.JOB_STATUS_TTL)
     host = str(meta.get("target_host") or meta.get("preferred_host") or "")
-    if status == JobStatus.DISPATCHED.value and host == "deucalion":
+    if status == JobStatus.DISPATCHED.value and host == settings.SLURM_WORKER_ID:
         ttl = max(ttl, int(settings.DEUCALION_DISPATCH_STATUS_TTL))
     return ttl
 
@@ -2468,7 +2470,7 @@ def _pending_persistent_worker_recovery_host(job_id: str, meta: dict) -> str | N
         state.get("worker_id")
         or meta.get("target_host")
         or meta.get("preferred_host")
-        or "union-inesctec"
+        or (next(iter(recoverable_hosts)) if len(recoverable_hosts) == 1 else "")
     ).strip()
     if host not in recoverable_hosts:
         return None
@@ -2515,7 +2517,7 @@ def _should_preserve_heartbeat_active_status(job_id: str, meta: dict, now_ts: fl
 
 def _should_preserve_deucalion_active_status(job_id: str, meta: dict, now_ts: float) -> bool:
     host = str(meta.get("target_host") or meta.get("preferred_host") or "")
-    if host != "deucalion":
+    if host != settings.SLURM_WORKER_ID:
         return False
 
     payload = _read_status_payload(job_id) or {}
@@ -2523,13 +2525,13 @@ def _should_preserve_deucalion_active_status(job_id: str, meta: dict, now_ts: fl
     if not isinstance(details, dict):
         details = {}
 
-    hb = host_heartbeats.get("deucalion")
+    hb = host_heartbeats.get(settings.SLURM_WORKER_ID)
     if not hb:
         return False
     last_seen = hb.get("last_seen")
     if not isinstance(last_seen, (int, float)):
         return False
-    cutoff = _worker_heartbeat_cutoff("deucalion")
+    cutoff = _worker_heartbeat_cutoff(settings.SLURM_WORKER_ID)
     if (now_ts - float(last_seen)) > cutoff:
         return False
 
@@ -2761,7 +2763,7 @@ def _host_status_snapshot() -> dict[str, dict]:
         merged_active_ids = active_ids_from_info or [job.get("job_id") for job in normalized_active_jobs]
         if not merged_active_ids:
             merged_active_ids = active_job_ids
-        if host == "deucalion":
+        if host == settings.SLURM_WORKER_ID:
             merged_active_ids = active_job_ids
 
         normalized_info["active_job_id"] = raw_info.get("active_job_id") or current_job_id
@@ -2780,7 +2782,7 @@ def _host_status_snapshot() -> dict[str, dict]:
         )
         normalized_info["budget"] = raw_info.get("budget")
         normalized_info["budget_refreshed_at"] = raw_info.get("budget_refreshed_at")
-        if host == "deucalion":
+        if host == settings.SLURM_WORKER_ID:
             profile_limits = _deucalion_profile_limits()
             profile_active_ids = _deucalion_active_job_ids_by_profile()
             profile_counts = {
@@ -3056,10 +3058,10 @@ async def _launch_simulation(request: JobLaunchRequest, job_id: str | None = Non
         if request.deucalion_options is not None
         else None
     )
-    if deucalion_options and preferred_host != "deucalion":
-        raise HTTPException(400, "deucalion_options are only allowed when target_host is 'deucalion'")
+    if deucalion_options and preferred_host != settings.SLURM_WORKER_ID:
+        raise HTTPException(400, f"deucalion_options require target_host={settings.SLURM_WORKER_ID!r}")
     _validate_deucalion_walltime_options(deucalion_options)
-    if preferred_host == "deucalion":
+    if preferred_host == settings.SLURM_WORKER_ID:
         _validate_deucalion_sif_tag_available(image_tag)
     if _is_jetson_worker(preferred_host):
         _validate_jetson_image_tag_available(image_tag)
@@ -3656,8 +3658,8 @@ def get_deucalion_diagnostics() -> dict:
     _mark_stale_jobs()
     now = time.time()
     hosts = _host_status_snapshot()
-    host = hosts.get("deucalion")
-    hb = host_heartbeats.get("deucalion")
+    host = hosts.get(settings.SLURM_WORKER_ID)
+    hb = host_heartbeats.get(settings.SLURM_WORKER_ID)
     heartbeat_age_seconds = (now - hb["last_seen"]) if hb else None
 
     profile_limits = _deucalion_profile_limits()
@@ -3694,7 +3696,7 @@ def get_deucalion_diagnostics() -> dict:
             continue
         meta = tracked.get(job_id) or {}
         preferred = entry.get("preferred_host") or meta.get("preferred_host") or meta.get("target_host")
-        if preferred != "deucalion":
+        if preferred != settings.SLURM_WORKER_ID:
             continue
         queue_entries.append(
             {
@@ -3712,7 +3714,7 @@ def get_deucalion_diagnostics() -> dict:
 
     checks = {
         "configured": {
-            "ok": "deucalion" in settings.AVAILABLE_HOSTS,
+            "ok": settings.SLURM_WORKER_ID in settings.AVAILABLE_HOSTS,
             "available_hosts": settings.AVAILABLE_HOSTS,
         },
         "heartbeat": {
@@ -3880,12 +3882,12 @@ def ops_recover_job(job_id: str) -> dict:
         else:
             _write_status(job_id, JobStatus.RECOVERING.value, extra)
 
-        _queue_worker_command("union-inesctec", command)
+        _queue_worker_command(worker_id, command)
         return {
             "message": "Union result recovery requested",
             "job_id": job_id,
             "status": JobStatus.RECOVERING.value,
-            "worker_id": "union-inesctec",
+            "worker_id": worker_id,
             "request_id": request_id,
         }
 
@@ -4212,7 +4214,7 @@ def _agent_next_job_locked(worker_id: str, capabilities: list[str] | None = None
     supports_attempt_fencing = ATTEMPT_FENCING_CAPABILITY in worker_capabilities
     from app.utils import attempt_artifacts
     supports_artifact_isolation = supports_attempt_fencing and attempt_artifacts.CAPABILITY in worker_capabilities
-    deucalion_active_counts = _deucalion_active_counts_by_profile() if worker_id == "deucalion" else None
+    deucalion_active_counts = _deucalion_active_counts_by_profile() if worker_id == settings.SLURM_WORKER_ID else None
     job_queue_entry = job_utils.agent_pop_next_job(
         worker_id,
         can_accept=lambda payload: _can_dispatch_to_worker(
@@ -4317,7 +4319,7 @@ def _dispatch_claimed_job(
         "image": dispatch_image,
         "image_tag": dispatch_image_tag,
         "requested_image_tag": requested_image_tag,
-        "deucalion_options": meta.get("deucalion_options") if worker_id == "deucalion" else None,
+        "deucalion_options": meta.get("deucalion_options") if worker_id == settings.SLURM_WORKER_ID else None,
         "command": command,
         "container_name": container_name,
         "volumes": [{
@@ -4343,7 +4345,7 @@ def _dispatch_claimed_job(
         response['command'] = f"--config /data/{response['config_path']} --job_id {job_id} --base-dir /data/{artifacts['base']}"
         meta['artifact_isolation_enabled'] = True
         meta['artifact_job_dir'] = artifacts['job_dir']
-    if worker_id == "deucalion":
+    if worker_id == settings.SLURM_WORKER_ID:
         deucalion_tracking_uri = str(settings.DEUCALION_MLFLOW_TRACKING_URI or "").strip()
         if deucalion_tracking_uri:
             response["env"]["MLFLOW_TRACKING_URI"] = deucalion_tracking_uri
@@ -4398,7 +4400,7 @@ def _dispatch_claimed_job(
         info["requested_image"] = _resolve_job_image_from_tag(requested_image_tag)
     if response.get("target_worker_profile") and "target_worker_profile" not in info:
         info["target_worker_profile"] = response["target_worker_profile"]
-    if worker_id == "deucalion" and response.get("deucalion_options") and "deucalion_options" not in info:
+    if worker_id == settings.SLURM_WORKER_ID and response.get("deucalion_options") and "deucalion_options" not in info:
         info["deucalion_options"] = response["deucalion_options"]
     with open(info_path, "w") as f:
         json.dump(info, f, indent=2)

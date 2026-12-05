@@ -15,6 +15,8 @@ from app.version import __version__
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     ensure_directories()
+    from app.services.email_notification_service import warn_about_unset_deployment_settings
+    warn_about_unset_deployment_settings()
     async def reconcile():
         from app.services.job_service import _mark_stale_jobs
         while True:
@@ -33,7 +35,7 @@ async def lifespan(_app: FastAPI):
                 await task
 
 
-app = FastAPI(title="OPEVA Job Orchestrator", version=__version__, lifespan=lifespan)
+app = FastAPI(title="Batuta Job Orchestrator", version=__version__, lifespan=lifespan)
 
 app.add_middleware(
     CORSMiddleware,
