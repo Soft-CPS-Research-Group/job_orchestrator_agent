@@ -4,7 +4,20 @@ PostgreSQL is authoritative for production job records, queue reservations, subm
 
 ## Persistent files
 
-Under `VM_SHARED_DATA` (default `/opt/opeva_shared_data`), inspect `jobs/<job_id>/` for the resolved configuration, job/status metadata, logs, progress and results. Model bundles and checkpoints exist only if the job produced them. Fenced attempts can have separate working directories under `.attempts/`. On successful installation, `.worker/result-storage.json` records file totals; Union recovery also uses `.worker/union.json`. Preserve the filesystem alongside database backups: a database restore alone does not restore model files.
+Under `VM_SHARED_DATA` (default `/opt/opeva_shared_data`), inspect `jobs/<job_id>/`
+for the resolved configuration, `status.json`, job metadata, logs, progress and
+results. The service updates the status file and SQL metadata on the locked job
+update path, and several reads use the file. On successful installation,
+`.worker/result-storage.json` records file totals. Union recovery also uses
+`.worker/union.json`. Include registered snapshots under `DATASETS_DIR` and
+the `.execution-sources` directory alongside `JOBS_DIR` to restore queued
+versioned jobs. Back up the shared files and database at the same recovery point.
+
+Negotiated Docker attempt isolation retains the submitted config and exposes
+the current `.attempts/<n>/jobs/<job_id>` through relative links. Preserve both
+the links and their targets in backups. For copying the SQL registry to a new
+logical database, use the [database transfer verifier](../app/utils/database_transfer.py)
+and the reviewed deployment procedure with source writers stopped before copy.
 
 The dataset catalog belongs to Training. The executor consumes frozen input references, not mutable catalog names. For Docker jobs, the dispatch payload supplies the mounts and the configuration path visible inside the job container. Union stages inputs remotely and installs results back into the shared job directory.
 
@@ -37,9 +50,11 @@ All states (from `app/status.py`):
 - `launching|queued -> canceled`
 
 ### Stale Handling
-- `dispatched -> queued` when status updates are stale or worker disappears
-- `running|stop_requested -> failed` when status updates are stale or worker
-  disappears
+- `dispatched|setup -> queued` when job status goes stale or a worker's last
+  heartbeat exceeds the offline grace period. Requeue invalidates the old attempt.
+- `running|stop_requested -> failed` under the same stale conditions. Current
+  active-job evidence from the worker or Slurm can preserve work whose status
+  update alone has gone stale.
 - `recovering` is preserved until the durable Union result is installed or an
   operator stops it. It is never redistributed to another worker.
 
@@ -48,6 +63,13 @@ Repeated updates with the same status are accepted (idempotent).
 
 ## Recovery
 
-For a Union job whose remote compute succeeded, the operator recovery action retries result transfer and installation without submitting compute again. Check the job status, last worker heartbeat and attempt before requeueing: a disconnected worker may still be running. Workers that support attempt fencing must echo the current token and number; a superseded attempt cannot publish results as the current one.
+For a failed or recovering Union job whose remote compute succeeded, use
+`POST /api/execution/v1/ops/jobs/{job_id}/recover` with the owning client. The
+operator recovery action retries result transfer and installation for the existing run.
+It requires the recorded run and either an installed artifact or a remote result
+location still available for recovery. The worker also scans its durable request
+file after a restart. Check the job status, last worker heartbeat and attempt before
+requeueing because a disconnected worker may still be running. Workers that support
+fencing must echo the current attempt number and token. [Recovery tests](../tests/test_api_jobs.py)
 
 For API calls and downloads see the [execution client contract](execution-boundary.md). See [service settings](../app/config.py) for heartbeat TTL, stale status thresholds and persistent recovery hosts.

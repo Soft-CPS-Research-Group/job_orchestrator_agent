@@ -8,17 +8,17 @@ are documented in [Job storage and lifecycle](jobs.md).
 - The Orchestrator owns queue reservations. Claim work through the API, regardless of the storage backend.
 - Agents obtain work by POSTing to `/api/agent/next-job` with their
   `worker_id` and supported `capabilities`. Workers implementing attempt
-  fencing advertise `"attempt_fencing_v1"`. The server returns the first job whose host requirement is
-  satisfied (matching host for required jobs, or any eligible host for
-  automatic jobs).
-- Automatic GPU jobs are only dispatched to workers whose heartbeat advertises
-  GPU support. Workers should set `info.gpu_enabled=true` (or another supported
-  GPU flag such as `has_gpu`/`cuda_available`) when they can run CUDA/GPU jobs.
-- Special case: the Slurm worker named by `SLURM_WORKER_ID` is strict and only
-  receives jobs explicitly pinned to it with `target_host` (host required).
-- Workers listed in `UNION_WORKER_HOSTS` are treated as GPU-only. They can be
-  selected explicitly with `target_host` or automatically with
-  `target_worker_profile="gpu"`.
+  fencing advertise `"attempt_fencing_v1"`. The server reserves the first
+  eligible job after checking host requirements, profile, image and capabilities.
+- Automatic GPU jobs require a GPU-capable worker. The configured Slurm,
+  Jetson and Union types are classified as GPU-capable. Other workers advertise
+  support with `info.gpu_enabled=true` or another supported flag such as
+  `has_gpu` or `cuda_available`.
+- The configured `SLURM_WORKER_ID` (default `deucalion`) takes only jobs
+  explicitly pinned to that host. `deucalion_options` retains its existing
+  name for client compatibility.
+- Workers in `UNION_WORKER_HOSTS` are treated as GPU-only. Select one explicitly
+  with `target_host` or allow automatic selection with `target_worker_profile="gpu"`.
 - Workers listed in `PERSISTENT_RECOVERY_WORKER_HOSTS` may persist a durable
   `.worker/union.json` state. While that state is non-terminal, or its terminal
   outcome is not yet acknowledged, stale reconciliation preserves the job for
@@ -29,13 +29,17 @@ are documented in [Job storage and lifecycle](jobs.md).
 - For capable workers, the dispatch response also contains `attempt_number`,
   `attempt_protocol="attempt_fencing_v1"` and an opaque `attempt_token`. Every
   subsequent `/api/agent/job-status` publication for that execution must echo
-  the same number and token. Requeue invalidates the token immediately; stale
-  updates then receive HTTP 409 and cannot mutate the new attempt. Current
-  workers respond by stopping the superseded Docker container, Slurm job or
-  Union Run. The raw token is never persisted by the orchestrator.
+  the same number and token. Requeue invalidates the token immediately. HTTP 409
+  with `detail.code=stale_job_attempt` is the signal to stop the superseded
+  execution. Other 409 responses can indicate an invalid state transition.
+  The Orchestrator persists a token hash.
 - Capability negotiation permits rolling upgrades. Legacy jobs remain
   compatible with legacy workers. Once a job has used attempt fencing, it stays
   fenced and is no longer eligible for dispatch to a legacy worker.
+- A Docker job first dispatched with both `attempt_fencing_v1` and
+  `attempt_artifacts_v1` stores each attempt separately. Future dispatches
+  require a worker with that artifact capability. Preserve the original
+  submitted configuration and the relative links to the current attempt.
 - Once dispatched, the orchestrator marks the job as `dispatched` and updates
   `target_host` in `job_info.json` and the job registry. Agents are expected to
   begin execution immediately; should they choose not to run the job they
@@ -59,8 +63,8 @@ Poll `GET /api/agent/status/{job_id}` for stop requests.
   `status="recovering"` until the validated result is installed locally and
   remote cleanup completes. A `union_recover_job` worker command resumes the
   persisted recovery state without submitting a new remote execution. The
-  request is also persisted in the job's `.worker` directory so it survives an
-  orchestrator restart before command delivery.
+  worker also scans `.worker/union-recovery-request.json`, which preserves the
+  request across an Orchestrator restart before command delivery.
 - **Cancellation:** queued jobs can be cancelled by the API (`canceled`).
 
 ## Heartbeats
@@ -74,9 +78,9 @@ Poll `GET /api/agent/status/{job_id}` for stop requests.
   version in `/hosts` as `info.worker_version` and `info.last_status_worker_version`.
 - For the Slurm worker, `/hosts` also exposes `info.partition_limits`; UI clients can
   use this to keep Slurm walltime controls aligned with server validation.
-- Hosts are reported as `online` if a heartbeat was received within
-  `HOST_HEARTBEAT_TTL` seconds (default 60). Offline hosts remain visible so
-  queued jobs can be inspected even if the worker is disconnected.
+- `/hosts` shows `online` for a heartbeat within `HOST_HEARTBEAT_TTL` seconds
+  (default 60), or for a host with assigned active work. Use `last_seen` when
+  checking heartbeat freshness. Offline hosts remain visible with their queue.
 
 ## Capacity and mounts
 
