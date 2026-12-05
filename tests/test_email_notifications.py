@@ -87,7 +87,7 @@ def test_codex_submitter_builds_mapped_email_with_ui_link(monkeypatch):
     assert email_notification_service.normalize_submitted_by("codex") == "Alice Example"
     assert message is not None
     assert message["to"] == ["alice@example.org"]
-    assert message["subject"] == "[EnergAIze] Job failed: Demo job"
+    assert message["subject"] == "[Batuta] Job failed: Demo job"
     assert "Alice Example" in message["body"]
     assert "https://ui.example/app/ai/jobs/job%201" in message["body"]
     assert "VPN required." in message["body"]
@@ -186,7 +186,7 @@ def test_write_status_publishes_once_for_real_transition(monkeypatch, jobs_env):
     assert len(published) == 1
     payload = json.loads(json.dumps(published[0]))
     assert payload["to"] == ["alice@example.org"]
-    assert payload["subject"] == "[EnergAIze] Job queued: Queued demo"
+    assert payload["subject"] == "[Batuta] Job queued: Queued demo"
 
     status_payload = job_service.get_status(job_id)
     email_record = status_payload["last_email_notification"]
@@ -195,7 +195,7 @@ def test_write_status_publishes_once_for_real_transition(monkeypatch, jobs_env):
     assert len(status_payload["email_notifications"]) == 1
 
     tracked = job_utils.load_jobs()[job_id]
-    assert tracked["last_email_notification"]["subject"] == "[EnergAIze] Job queued: Queued demo"
+    assert tracked["last_email_notification"]["subject"] == "[Batuta] Job queued: Queued demo"
 
 
 def test_email_notifications_stay_out_of_jobs_table_payload(monkeypatch, jobs_env):

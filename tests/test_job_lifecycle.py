@@ -343,7 +343,7 @@ def test_launch_deucalion_rejects_unknown_partition():
         )
 
     assert exc.value.status_code == 400
-    assert "Unknown Deucalion partition" in str(exc.value.detail)
+    assert "Unknown Slurm partition" in str(exc.value.detail)
 
 
 def test_launch_writes_resolved_config_with_container_dataset_path():

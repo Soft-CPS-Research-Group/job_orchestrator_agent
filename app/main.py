@@ -35,7 +35,7 @@ async def lifespan(_app: FastAPI):
                 await task
 
 
-app = FastAPI(title="OPEVA Job Orchestrator", version=__version__, lifespan=lifespan)
+app = FastAPI(title="Batuta Job Orchestrator", version=__version__, lifespan=lifespan)
 
 app.add_middleware(
     CORSMiddleware,

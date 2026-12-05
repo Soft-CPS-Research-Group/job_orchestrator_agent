@@ -44,3 +44,7 @@ uvicorn app.main:app --host 127.0.0.1 --port 8011
 Run `pytest` to run the test suite. An unset `JOB_DATABASE_URL` selects the optional file-backed mode, not the production queue. In production, use the dedicated Orchestrator PostgreSQL role, persistent shared storage and operator-provisioned client credentials. A worker ID in `AVAILABLE_HOSTS` describes an eligible destination; check its heartbeat before treating it as online.
 
 Deployment-specific values ship empty: the UI link in notification e-mails (`UI_BASE_URL`), extra CORS origins (`CORS_ALLOWED_ORIGINS`) and the submitter-to-e-mail and display-name maps (`JOB_EMAIL_SUBMITTER_EMAILS`, `JOB_EMAIL_SUBMITTER_NAMES`). Set them in the environment; [`.env.example`](.env.example) lists them with placeholder values.
+
+For installation instructions and pinned examples, see the [Batuta quickstart](https://github.com/Soft-CPS-Research-Group/batuta).
+
+Existing installations should record their worker IDs, allowed origins and notification settings in their private deployment environment before updating. See [.env.example](.env.example). Keep existing worker IDs in `AVAILABLE_HOSTS` and the matching category lists. Set `SLURM_WORKER_ID` and `SLURM_PARTITION_LIMITS` for another Slurm cluster. The previous Slurm worker ID and its published limits are supported for existing deployments. The execution API and the `deucalion_options` field keep their current names.

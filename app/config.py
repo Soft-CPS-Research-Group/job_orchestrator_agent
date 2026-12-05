@@ -2,7 +2,7 @@ import json
 import os
 from typing import Any, ClassVar
 
-from pydantic import field_validator
+from pydantic import BaseModel, Field, field_validator
 from pydantic_settings import BaseSettings
 
 
@@ -34,6 +34,22 @@ def _parse_cors_allowed_origins(value: Any) -> list[str]:
     return []
 
 
+class SlurmPartitionLimit(BaseModel):
+    partition: str = Field(min_length=1)
+    architecture: str = Field(min_length=1)
+    max_nodes: int = Field(ge=1)
+    time_limit_seconds: int = Field(ge=1)
+    gpu: bool | None = None
+
+    @field_validator("partition")
+    @classmethod
+    def normalize_partition(cls, value: str) -> str:
+        value = value.strip().lower()
+        if not value:
+            raise ValueError("Provide a Slurm partition name")
+        return value
+
+
 class Settings(BaseSettings):
     VM_SHARED_DATA: str = "/opt/opeva_shared_data"
     # Docker daemon host path may differ from the orchestrator's mount path.
@@ -51,14 +67,9 @@ class Settings(BaseSettings):
     QUEUE_DIR: str = os.path.join(VM_SHARED_DATA, "queue")
     QUEUE_CLAIM_TTL: int = 300
 
-    AVAILABLE_HOSTS: list[str] = [
-        "server",
-        "deucalion",
-        "tiago-laptop",
-        "jetson-xavier",
-        "union-inesctec",
-        "local",
-    ]
+    AVAILABLE_HOSTS: list[str] = ["local", "server"]
+    SLURM_WORKER_ID: str = "deucalion"
+    SLURM_PARTITION_LIMITS: list[SlurmPartitionLimit] | None = None
     HOST_HEARTBEAT_TTL: int = 60
 
     DEFAULT_JOB_IMAGE: str = "calof/opeva_simulator:latest"
@@ -66,15 +77,15 @@ class Settings(BaseSettings):
     JOB_SIF_REPOSITORY: str = "calof/opeva_simulator_sif"
     JETSON_WORKER_HOSTS: list[str] = ["jetson-xavier"]
     JETSON_IMAGE_TAG_SUFFIX: str = "-jetson-r35.3.1"
-    UNION_WORKER_HOSTS: list[str] = ["union-inesctec"]
+    UNION_WORKER_HOSTS: list[str] = []
     UNION_IMAGE_TAG_SUFFIX: str = "-union-blackwell"
     JOB_IMAGE_TAGS_LIMIT: int = 50
     JOB_IMAGE_CATALOG_TTL_SECONDS: int = 120
     JOB_IMAGE_CATALOG_TIMEOUT_SECONDS: int = 10
     CONTAINER_NAME_PREFIX: str = "opeva_job"
     WORKER_STALE_GRACE_SECONDS: int = 120
-    REMOTE_WORKER_HOSTS: list[str] = ["tiago-laptop", "jetson-xavier", "union-inesctec"]
-    PERSISTENT_RECOVERY_WORKER_HOSTS: list[str] = ["union-inesctec"]
+    REMOTE_WORKER_HOSTS: list[str] = []
+    PERSISTENT_RECOVERY_WORKER_HOSTS: list[str] = []
     REMOTE_WORKER_STALE_GRACE_SECONDS: int = 1800
     JOB_STATUS_TTL: int = 300
     STALE_RECONCILIATION_INTERVAL: float = 15.0
@@ -87,17 +98,18 @@ class Settings(BaseSettings):
     # Base URL of the web UI used for job links in notification e-mails.
     # Unset by default: e-mails then omit the link. Set UI_BASE_URL in the environment.
     UI_BASE_URL: str | None = None
-    UI_LINK_NETWORK_NOTICE: str | None = "Este link so abre se estiveres ligado a VPN/rede ISEP."
+    UI_LINK_NETWORK_NOTICE: str | None = None
 
     JOB_EMAIL_NOTIFICATIONS_ENABLED: bool = True
     JOB_EMAIL_RABBITMQ_HOST: str = "rabbitmq"
     JOB_EMAIL_RABBITMQ_PORT: int = 5672
     JOB_EMAIL_RABBITMQ_QUEUE: str = "email_requests"
-    JOB_EMAIL_RABBITMQ_USERNAME: str | None = "calof"
-    JOB_EMAIL_RABBITMQ_PASSWORD: str | None = "calof"
+    JOB_EMAIL_RABBITMQ_USERNAME: str | None = None
+    JOB_EMAIL_RABBITMQ_PASSWORD: str | None = None
     JOB_EMAIL_RABBITMQ_VHOST: str = "/"
     JOB_EMAIL_RABBITMQ_SOCKET_TIMEOUT_SECONDS: float = 2.0
     JOB_EMAIL_REPLY_TO: str | None = None
+    JOB_EMAIL_SUBJECT_PREFIX: str = "[Batuta]"
     JOB_EMAIL_NOTIFY_STATUSES: list[str] = [
         "queued",
         "dispatched",
@@ -172,8 +184,6 @@ class Settings(BaseSettings):
         "http://127.0.0.1:5173",
         "http://127.0.0.1:8006",
         "http://127.0.0.1:8011",
-        "https://softcps.dei.isep.ipp.pt:3001",
-        "https://softcps.dei.isep.ipp.pt:8011",
     ]
 
     @field_validator("CORS_ALLOWED_ORIGINS", mode="after")

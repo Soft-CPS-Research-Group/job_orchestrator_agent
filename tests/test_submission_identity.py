@@ -214,3 +214,18 @@ def test_registry_refresh_during_status_write_preserves_redispatch(monkeypatch):
     with pytest.raises(HTTPException) as stale:
         job_service.agent_update_status(jid, 'finished', dict(token))
     assert stale.value.status_code == 409
+
+
+def test_configured_slurm_worker_only_takes_explicit_jobs(monkeypatch):
+    from app.config import SlurmPartitionLimit
+
+    monkeypatch.setattr(settings, "SLURM_WORKER_ID", "hpc-01")
+    monkeypatch.setattr(settings, "SLURM_PARTITION_LIMITS", [
+        SlurmPartitionLimit(partition="batch", architecture="x86_64", max_nodes=2, time_limit_seconds=3600),
+    ])
+    submit = launch(target_host=None)
+    assert job_utils.agent_pop_next_job("hpc-01") is None
+    assert job_utils.agent_pop_next_job("server")["job_id"] == submit["job_id"]
+    assert job_service.get_deucalion_partition_limits()["partitions"][0]["partition"] == "batch"
+    with pytest.raises(HTTPException):
+        job_service._validate_deucalion_walltime_options({"partition": "batch", "time": "02:00:00"})

@@ -278,7 +278,7 @@ def build_job_status_email(
     title = _job_title(job, job_id)
     status_text = _STATUS_LABELS.get(status, status)
     url = _job_url(job_id)
-    subject = f"[EnergAIze] Job {status_text}: {title}"
+    subject = f"{settings.JOB_EMAIL_SUBJECT_PREFIX} Job {status_text}: {title}"
     message: dict[str, Any] = {
         "to": [recipient],
         "subject": subject,

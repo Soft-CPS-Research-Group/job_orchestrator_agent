@@ -84,7 +84,7 @@ def claim(worker_id,can_accept):
         rows=c.execute(select(queue).where(queue.c.claimed_by.is_(None)).order_by(queue.c.enqueued_at).with_for_update(skip_locked=True)).mappings()
         for row in rows:
             p=row['payload'];preferred=p.get('preferred_host');required=p.get('require_host',bool(preferred))
-            if worker_id=='deucalion' and (preferred!=worker_id or not required):continue
+            if worker_id==settings.SLURM_WORKER_ID and (preferred!=worker_id or not required):continue
             if preferred and preferred!=worker_id and required:continue
             if can_accept and not can_accept(p):continue
             c.execute(queue.update().where(queue.c.job_id==row['job_id']).values(claimed_by=worker_id,claimed_at=now))
