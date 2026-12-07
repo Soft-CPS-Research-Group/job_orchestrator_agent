@@ -2398,6 +2398,26 @@ def test_repeated_running_update_clears_stale_lifecycle_from_previous_attempt(mo
     assert payload["eta"]["reason"] == "runtime_unavailable"
 
 
+def test_stale_scan_uses_a_snapshot_of_the_refreshable_registry(monkeypatch):
+    class RefreshableRegistry(dict):
+        def items(self):
+            entries = iter(super().items())
+            yield next(entries)
+            self["other-thread"] = {"status": JobStatus.QUEUED.value}
+            yield from entries
+
+    registry = RefreshableRegistry({"active": {"status": JobStatus.RUNNING.value}})
+    checked = []
+    monkeypatch.setattr(job_service, "jobs", registry)
+    monkeypatch.setattr(job_service, "_refresh_jobs", lambda: None)
+    monkeypatch.setattr(job_utils, "load_job", registry.get)
+    monkeypatch.setattr(job_service, "_mark_stale_job_locked", lambda job_id, *_: checked.append(job_id))
+
+    job_service._mark_stale_jobs()
+
+    assert checked == ["active"]
+
+
 def test_mark_stale_dispatched_requeues(monkeypatch):
     settings.AVAILABLE_HOSTS = ["worker-a"]
     monkeypatch.setattr(settings, "JOB_STATUS_TTL", 1)

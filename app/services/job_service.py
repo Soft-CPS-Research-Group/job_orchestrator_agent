@@ -1831,7 +1831,7 @@ def _host_active_count(host: str, tracked: dict) -> int:
 
 def _active_job_ids_for_host(host: str, tracked: dict | None = None) -> list[str]:
     active: list[tuple[str, float]] = []
-    for job_id, meta in (jobs if tracked is None else tracked).items():
+    for job_id, meta in (jobs.copy() if tracked is None else tracked).items():
         if meta.get("target_host") != host:
             continue
         status = meta.get("status")
@@ -1847,7 +1847,7 @@ def _active_job_ids_for_host(host: str, tracked: dict | None = None) -> list[str
 
 def _deucalion_active_job_ids_by_profile(tracked: dict | None = None) -> dict[str, list[str]]:
     active: dict[str, list[tuple[str, float]]] = {"cpu": [], "gpu": []}
-    for job_id, meta in (jobs if tracked is None else tracked).items():
+    for job_id, meta in (jobs.copy() if tracked is None else tracked).items():
         host = meta.get("target_host") or meta.get("preferred_host")
         if host != settings.SLURM_WORKER_ID:
             continue
@@ -2863,7 +2863,7 @@ def _mark_stale_jobs():
     _refresh_jobs()
     active_job_ids = [
         job_id
-        for job_id, meta in jobs.items()
+        for job_id, meta in jobs.copy().items()
         if isinstance(meta, dict) and meta.get("status") in ACTIVE_JOB_STATUSES
     ]
     for job_id in active_job_ids:
@@ -4240,7 +4240,7 @@ def ops_cleanup_jobs(keep: list[str] | None = None) -> dict:
                 filesystem_errors[job_id] = str(exc)
 
     _refresh_jobs()
-    kept = [job_id for job_id in jobs.keys() if job_id in keep_set]
+    kept = [job_id for job_id in jobs.copy() if job_id in keep_set]
     return {
         "removed": removed,
         "removed_dirs": removed_dirs,

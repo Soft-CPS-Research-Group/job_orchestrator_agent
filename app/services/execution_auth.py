@@ -46,7 +46,6 @@ def job(principal, job_id):
 
 async def legacy_access(request: Request):
     """A legacy URL must not bypass ownership assigned by the new API."""
-    from app.services import job_service
     job_id = request.path_params.get('job_id')
     if request.url.path.startswith('/simulation-data/'):
         job_id = (await request.json()).get('job_id')
@@ -56,6 +55,6 @@ async def legacy_access(request: Request):
             if not owns(client(request), meta):
                 raise HTTPException(404, "Job not found")
     elif request.url.path in {'/ops/jobs/cleanup', '/ops/queue/cleanup'}:
-        job_service._refresh_jobs()
-        if any(meta.get('execution') for meta in job_service.jobs.values()):
+        tracked = await run_in_threadpool(job_utils.load_jobs)
+        if any(meta.get('execution') for meta in tracked.values()):
             raise HTTPException(409, 'Use scoped execution operations; versioned jobs are present')
