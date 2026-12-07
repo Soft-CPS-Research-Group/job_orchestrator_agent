@@ -23,15 +23,15 @@ async def run_sim(request: JobLaunchRequest, x_training_token: str | None = Head
     return await job_controller.run_simulation(request)
 
 @router.get("/status/{job_id}")
-async def get_status(job_id: str):
+def get_status(job_id: str):
     return job_controller.get_status(job_id)
 
 @router.get("/result/{job_id}")
-async def get_result(job_id: str):
+def get_result(job_id: str):
     return job_controller.get_result(job_id)
 
 @router.get("/progress/{job_id}")
-async def get_progress(job_id: str):
+def get_progress(job_id: str):
     return job_controller.get_progress(job_id)
 
 @router.get("/logs/{job_id}")
@@ -52,20 +52,19 @@ async def stop_job(job_id: str):
     return job_controller.stop_job(job_id)
 
 @router.get("/jobs")
-async def list_jobs(workspace_id: str | None = None):
+def list_jobs(workspace_id: str | None = None):
     return [row for row in job_controller.list_jobs(workspace_id)
             if not row.get('job_meta', {}).get('execution') and not row.get('job_info', {}).get('execution')]
 
 
 @router.get("/queue")
-async def list_queue():
+def list_queue():
     from app.services import job_service
-    job_service._refresh_jobs()
     return [row for row in job_controller.list_queue()
             if not job_service.jobs.get(row['job_id'], {}).get('execution')]
 
 @router.get("/job-info/{job_id}")
-async def job_info(job_id: str):
+def job_info(job_id: str):
     return job_controller.get_job_info(job_id)
 
 @router.delete("/job/{job_id}")

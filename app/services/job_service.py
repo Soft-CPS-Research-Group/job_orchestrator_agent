@@ -1,7 +1,7 @@
 # app/services/job_service.py
 import os, re, json, yaml, time, logging, shutil, fcntl, copy, hashlib, hmac, secrets, threading, weakref
 from uuid import uuid4
-from typing import Any, Generator, Optional
+from typing import Any, Callable, Generator, Optional
 from pathlib import Path
 from datetime import datetime, timezone
 from collections import deque
@@ -1040,7 +1040,8 @@ def _job_runtime_elapsed_seconds(tracked: dict, *, now_ts: float) -> float | Non
 
 
 def _progress_eta(job_id: str, payload: dict) -> dict:
-    tracked = _normalized_job_meta(job_id, jobs.get(job_id) or job_utils.load_jobs().get(job_id, {}) or {}, persist=True)
+    meta = None if sql_store.enabled() else jobs.get(job_id)
+    tracked = _normalized_job_meta(job_id, meta or job_utils.load_job(job_id) or {})
     status_payload = _read_status_payload(job_id) or {}
     status = status_payload.get("status") or tracked.get("status")
 
@@ -1815,9 +1816,9 @@ def _deucalion_profile_limits() -> dict[str, int]:
     }
 
 
-def _host_active_count(host: str) -> int:
+def _host_active_count(host: str, tracked: dict) -> int:
     total = 0
-    for job_id, job in jobs.items():
+    for job_id, job in tracked.items():
         if job.get("target_host") != host:
             continue
         status = job.get("status")
@@ -1828,9 +1829,9 @@ def _host_active_count(host: str) -> int:
     return total
 
 
-def _active_job_ids_for_host(host: str) -> list[str]:
+def _active_job_ids_for_host(host: str, tracked: dict | None = None) -> list[str]:
     active: list[tuple[str, float]] = []
-    for job_id, meta in jobs.items():
+    for job_id, meta in (jobs if tracked is None else tracked).items():
         if meta.get("target_host") != host:
             continue
         status = meta.get("status")
@@ -1844,9 +1845,9 @@ def _active_job_ids_for_host(host: str) -> list[str]:
     return [job_id for job_id, _ in active]
 
 
-def _deucalion_active_job_ids_by_profile() -> dict[str, list[str]]:
+def _deucalion_active_job_ids_by_profile(tracked: dict | None = None) -> dict[str, list[str]]:
     active: dict[str, list[tuple[str, float]]] = {"cpu": [], "gpu": []}
-    for job_id, meta in jobs.items():
+    for job_id, meta in (jobs if tracked is None else tracked).items():
         host = meta.get("target_host") or meta.get("preferred_host")
         if host != settings.SLURM_WORKER_ID:
             continue
@@ -2730,7 +2731,9 @@ def record_host_heartbeat(worker_id: str, info: dict | None = None) -> None:
     }
 
 
-def _host_status_snapshot() -> dict[str, dict]:
+def _host_status_snapshot(tracked: dict | None = None) -> dict[str, dict]:
+    if tracked is None:
+        tracked = jobs.copy()
     now = time.time()
     known_hosts = set(settings.AVAILABLE_HOSTS) | set(host_heartbeats.keys())
     snapshot: dict[str, dict] = {}
@@ -2743,13 +2746,13 @@ def _host_status_snapshot() -> dict[str, dict]:
                 (job.get("target_host") == host)
                 and job.get("status")
                 in ACTIVE_JOB_STATUSES
-                for job in jobs.values()
+                for job in tracked.values()
             )
             if active:
                 online = True
-        active_job_ids = _active_job_ids_for_host(host)
+        active_job_ids = _active_job_ids_for_host(host, tracked)
         current_job_id = active_job_ids[0] if active_job_ids else None
-        current_job_status = jobs.get(current_job_id, {}).get("status") if current_job_id else None
+        current_job_status = tracked.get(current_job_id, {}).get("status") if current_job_id else None
         raw_info = hb["info"] if hb else {}
         if not isinstance(raw_info, dict):
             raw_info = {}
@@ -2784,7 +2787,7 @@ def _host_status_snapshot() -> dict[str, dict]:
         normalized_info["budget_refreshed_at"] = raw_info.get("budget_refreshed_at")
         if host == settings.SLURM_WORKER_ID:
             profile_limits = _deucalion_profile_limits()
-            profile_active_ids = _deucalion_active_job_ids_by_profile()
+            profile_active_ids = _deucalion_active_job_ids_by_profile(tracked)
             profile_counts = {
                 profile: len(profile_active_ids.get(profile, []))
                 for profile in profile_limits.keys()
@@ -2809,7 +2812,7 @@ def _host_status_snapshot() -> dict[str, dict]:
             "online": online,
             "last_seen": hb["last_seen"] if hb else None,
             "info": normalized_info,
-            "running": _host_active_count(host),
+            "running": _host_active_count(host, tracked),
             "active_job_ids": merged_active_ids,
             "current_job_id": current_job_id,
             "current_job_status": current_job_status,
@@ -2865,8 +2868,9 @@ def _mark_stale_jobs():
     ]
     for job_id in active_job_ids:
         with _job_state_lock(job_id):
-            _refresh_jobs()
-            meta = jobs.get(job_id)
+            # The lock requires a fresh read of this job. Other registry entries
+            # are immaterial to its transition.
+            meta = job_utils.load_job(job_id)
             if isinstance(meta, dict):
                 _mark_stale_job_locked(job_id, meta, now)
 
@@ -2922,9 +2926,9 @@ def _mark_stale_job_locked(job_id: str, meta: dict, now: float) -> None:
                 )
                 _LOGGER.warning("Re-queued dispatched job %s due to stale status update", job_id)
             else:
-                _write_status(job_id, JobStatus.FAILED.value, {"error": "stale_status", "last_host": host})
-                meta["status"] = JobStatus.FAILED.value
-                _persist_job(job_id, meta)
+                _write_status(
+                    job_id, JobStatus.FAILED.value, {"error": "stale_status", "last_host": host}, metadata=meta
+                )
                 _LOGGER.warning("Marked job %s as failed due to stale status update", job_id)
             return
 
@@ -2956,9 +2960,9 @@ def _mark_stale_job_locked(job_id: str, meta: dict, now: float) -> None:
         _write_status(job_id, JobStatus.QUEUED.value, {"requeued_from": host, "preferred_host": preferred}, metadata=meta)
         _LOGGER.warning("Re-queued stale dispatched job %s from offline host %s", job_id, host)
     elif status in (JobStatus.RUNNING.value, JobStatus.STOP_REQUESTED.value):
-        _write_status(job_id, JobStatus.FAILED.value, {"error": "worker_offline", "last_host": host})
-        meta["status"] = JobStatus.FAILED.value
-        _persist_job(job_id, meta)
+        _write_status(
+            job_id, JobStatus.FAILED.value, {"error": "worker_offline", "last_host": host}, metadata=meta
+        )
         _LOGGER.warning("Marked job %s as failed because host %s is offline", job_id, host)
 
 
@@ -3158,8 +3162,7 @@ async def _launch_simulation(request: JobLaunchRequest, job_id: str | None = Non
 
 def get_status(job_id: str):
     """Return the current status payload for a given job."""
-    _refresh_jobs()
-    job = jobs.get(job_id)
+    job = job_utils.load_job(job_id)
     if not job:
         raise HTTPException(404, "Job not found")
 
@@ -3378,13 +3381,62 @@ def _stop_job_locked(job_id: str, reason: str, requested_by_ops: bool):
 
     return {"message": f"Job is {status_now}; nothing to stop"}
 
-def list_jobs(workspace_id: str | None = None):
-    _refresh_jobs()
-    _mark_stale_jobs()
-    queue_entries = job_utils.list_queue()
-    queued_start_estimates = _queued_start_estimates(queue_entries)
+def list_job_index(workspace_id: str, include_job: Callable[[dict], bool]) -> list[dict]:
+    """Return registry fields for filtering before opening any job artifacts."""
+    selected = {
+        job_id: meta
+        for job_id, meta in job_utils.load_jobs(workspace_id).items()
+        if include_job(meta)
+    }
+    organizations = job_organization_service.get_job_organizations(list(selected))
+    return [
+        {
+            "job_id": job_id,
+            "status": meta.get("status") or JobStatus.UNKNOWN.value,
+            "submitted_at": meta.get("submitted_at"),
+            "queued_at": meta.get("queued_at"),
+            "attempt_number": meta.get("attempt_number"),
+            "job_info": {
+                "job_id": job_id,
+                "workspace_id": workspace_id,
+                **{
+                    key: meta[key]
+                    for key in ("job_name", "submitted_by", "experiment_name", "run_name",
+                                "config_path", "target_host", "target_worker_profile")
+                    if meta.get(key) is not None
+                },
+            },
+            "organization": organizations[job_id],
+        }
+        for job_id, meta in selected.items()
+    ]
+
+
+def list_jobs(
+    workspace_id: str | None = None,
+    *,
+    job_ids: set[str] | None = None,
+    include_job: Callable[[dict], bool] | None = None,
+):
+    if job_ids is None:
+        _mark_stale_jobs()
+        tracked = jobs.copy()
+    else:
+        tracked = job_utils.load_jobs(workspace_id, job_ids)
+    selected = {
+        jid: job
+        for jid, job in tracked.items()
+        if (workspace_id is None or (job.get("workspace_id") or "laboratory") == workspace_id)
+        and (include_job is None or include_job(job))
+    }
+    queued_start_estimates = {}
+    if job_ids is None or any(
+        job.get("status") in {JobStatus.QUEUED.value, JobStatus.LAUNCHING.value} for job in selected.values()
+    ):
+        if job_ids is not None:
+            _refresh_jobs()
+        queued_start_estimates = _queued_start_estimates()
     result = []
-    selected = {jid: job for jid, job in jobs.items() if workspace_id is None or (job.get('workspace_id') or 'laboratory') == workspace_id}
     organizations = job_organization_service.get_job_organizations(list(selected))
     for job_id, job in selected.items():
         merged = dict(job)
@@ -3420,7 +3472,7 @@ def list_jobs(workspace_id: str | None = None):
         status_payload = _read_status_payload(job_id) or {'job_id':job_id,'status':job.get('status',JobStatus.UNKNOWN.value)}
         status = status_payload["status"]
         merged["status"] = status
-        merged = _normalized_job_meta(job_id, merged, persist=True)
+        merged = _normalized_job_meta(job_id, merged)
         if "config_path" in merged and not _is_yaml_filename(str(merged["config_path"])):
             # Keep backward compatibility but normalize config extension when legacy jobs exist.
             merged["config_path"] = str(merged["config_path"])
@@ -3478,15 +3530,15 @@ def list_queue():
     return entries
 
 def get_job_info(job_id: str):
-    _refresh_jobs()
-    _mark_stale_jobs()
+    if settings.STALE_RECONCILIATION_INTERVAL <= 0:
+        _mark_stale_jobs()
     p = _info_path(job_id)
     if not os.path.exists(p):
         raise HTTPException(404, "Job info not found")
     with open(p) as f:
         info = json.load(f)
     info = _enrich_job_info_with_mlflow_links(info)
-    meta = _normalized_job_meta(job_id, jobs.get(job_id) or job_utils.load_jobs().get(job_id, {}) or {}, persist=True)
+    meta = _normalized_job_meta(job_id, job_utils.load_job(job_id) or {})
     resolved_path = _resolved_config_path(job_id)
     info.setdefault("resolved_config_available", os.path.isfile(resolved_path))
     if info["resolved_config_available"]:
@@ -3645,11 +3697,14 @@ def restore_archived_job(job_id: str, owner: str) -> dict:
     return {"message": "Job restored", "job_id": job_id, "organization": organization}
 
 def get_hosts():
-    _refresh_jobs()
-    _mark_stale_jobs()
+    if settings.STALE_RECONCILIATION_INTERVAL > 0:
+        tracked = job_utils.load_jobs(statuses=ACTIVE_JOB_STATUSES | CAPACITY_COUNT_STATUSES)
+    else:
+        _mark_stale_jobs()
+        tracked = jobs.copy()
     return {
         "available_hosts": settings.AVAILABLE_HOSTS,
-        "hosts": _host_status_snapshot(),
+        "hosts": _host_status_snapshot(tracked),
     }
 
 

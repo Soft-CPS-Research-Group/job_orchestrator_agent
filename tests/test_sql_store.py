@@ -14,6 +14,10 @@ def test_registry_preserves_payload_and_scope(sql):
     payload={'status':'running','workspace_id':'community:one','attempt_number':3,'details':{'a':1}}
     job_utils.save_job('a',payload)
     assert job_utils.load_jobs()=={'a':payload}
+    assert job_utils.load_job('a') == payload
+    assert job_utils.load_job('missing') is None
+    assert job_utils.load_jobs('community:one', {'a', 'missing'}) == {'a': payload}
+    assert job_utils.load_jobs('laboratory', {'a'}) == {}
 
 def test_claim_is_reserved_until_ack_and_stale_claim_recovers(sql):
     job_utils.enqueue_job({'job_id':'a','preferred_host':'server','require_host':True})
@@ -63,9 +67,54 @@ def test_workspace_listing_reads_registry_once(sql,monkeypatch):
     calls=[];original=job_utils.load_jobs
     def counted():calls.append(True);return original()
     monkeypatch.setattr(job_utils,'load_jobs',counted)
-    monkeypatch.setattr(job_service,'_mark_stale_jobs',lambda:None)
     assert [j['job_id'] for j in job_service.list_jobs('community:one')]==['two']
     assert len(calls)==1
+
+
+def test_host_snapshot_reads_only_active_registry_rows(sql, monkeypatch):
+    from app.services import job_service
+
+    monkeypatch.setattr(settings, 'JOBS_DIR', str(sql))
+    monkeypatch.setattr(settings, 'AVAILABLE_HOSTS', ['worker'])
+    monkeypatch.setattr(settings, 'STALE_RECONCILIATION_INTERVAL', 15)
+    for job_id in ('one', 'two', 'three'):
+        job_utils.save_job(job_id, {'status': 'running', 'target_host': 'worker'})
+    job_utils.save_job('old', {'status': 'finished', 'target_host': 'worker'})
+    calls = []
+    original = job_utils.load_jobs
+
+    def counted(**filters):
+        rows = original(**filters)
+        calls.append(set(rows))
+        return rows
+
+    monkeypatch.setattr(job_utils, 'load_jobs', counted)
+    def unexpected_reconciliation():
+        pytest.fail("The hosts endpoint must not wait for scheduled reconciliation")
+
+    monkeypatch.setattr(job_service, '_mark_stale_jobs', unexpected_reconciliation)
+    worker = job_service.get_hosts()['hosts']['worker']
+    assert set(worker['active_job_ids']) == {'one', 'two', 'three'}
+    assert calls == [{'one', 'two', 'three'}]
+
+
+def test_job_info_looks_up_only_the_selected_job(sql, monkeypatch):
+    from app.services import job_service
+
+    monkeypatch.setattr(settings, 'JOBS_DIR', str(sql))
+    monkeypatch.setattr(settings, 'STALE_RECONCILIATION_INTERVAL', 15)
+    job_utils.save_job('one', {'status': 'finished', 'submitted_by': 'Alice'})
+    job_dir = sql / 'one'
+    job_dir.mkdir()
+    (job_dir / 'job_info.json').write_text('{"job_name": "Historical run"}')
+
+    def fail_bulk_read(*args, **kwargs):
+        pytest.fail("Job info must use the single-job lookup")
+
+    monkeypatch.setattr(job_utils, 'load_jobs', fail_bulk_read)
+    info = job_service.get_job_info('one')
+    assert info['job_name'] == 'Historical run'
+    assert info['submitted_by'] == 'Alice'
 
 
 def test_scoped_sql_queue_cleanup_preserves_other_workspaces_and_live_claims(sql,monkeypatch):

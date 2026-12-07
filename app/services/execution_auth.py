@@ -5,8 +5,10 @@ import json
 from pathlib import Path
 
 from fastapi import HTTPException, Request
+from starlette.concurrency import run_in_threadpool
 
 from app.config import settings
+from app.utils import job_utils
 
 
 def client(request: Request):
@@ -36,9 +38,7 @@ def owns(principal, meta):
 
 
 def job(principal, job_id):
-    from app.services import job_service
-    job_service._refresh_jobs()
-    meta = job_service.jobs.get(job_id)
+    meta = job_utils.load_job(job_id)
     if not meta or not owns(principal, meta):
         raise HTTPException(404, "Job not found")
     return meta
@@ -51,10 +51,10 @@ async def legacy_access(request: Request):
     if request.url.path.startswith('/simulation-data/'):
         job_id = (await request.json()).get('job_id')
     if job_id:
-        job_service._refresh_jobs()
-        meta = job_service.jobs.get(job_id, {})
+        meta = await run_in_threadpool(job_utils.load_job, job_id) or {}
         if meta.get('execution'):
-            job(client(request), job_id)
+            if not owns(client(request), meta):
+                raise HTTPException(404, "Job not found")
     elif request.url.path in {'/ops/jobs/cleanup', '/ops/queue/cleanup'}:
         job_service._refresh_jobs()
         if any(meta.get('execution') for meta in job_service.jobs.values()):

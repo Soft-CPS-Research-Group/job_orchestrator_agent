@@ -6,9 +6,10 @@ from uuid import UUID
 
 from app.services import result_retention, source_runs
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, ConfigDict, Field
+from starlette.concurrency import run_in_threadpool
 
 from app.api.endpoints import jobs, ops, simulation_data
 from app.models.job import JobLaunchRequest
@@ -52,7 +53,7 @@ async def authorized(request: Request):
     if request.url.path.endswith(("/simulation-data/index", "/simulation-data/file")):
         job_id = (await request.json()).get('job_id')
     if job_id:
-        auth.job(principal, job_id)
+        await run_in_threadpool(auth.job, principal, job_id)
     if '/ops/workers/' in request.url.path and not principal.get('operator'):
         raise HTTPException(403, 'Worker administration requires operator access')
     return principal
@@ -111,18 +112,46 @@ async def submit(body: Submission, principal=Depends(authorized)):
 
 
 @router.get('/jobs')
-def list_jobs(workspace_id: str | None = None, principal=Depends(authorized)):
+def list_jobs(
+    workspace_id: str | None = None,
+    job_ids: str | None = Query(None, min_length=1, max_length=5049),
+    principal=Depends(authorized),
+):
     if workspace_id is not None:
         auth.namespace(principal, workspace_id)
-    result = job_service.list_jobs(workspace_id)
-    return [row for row in result if auth.owns(principal, job_service.jobs.get(row['job_id'], {}))]
+    selected_ids = None
+    if job_ids is not None:
+        ids = job_ids.split(",")
+        if len(ids) > 50 or any(not 1 <= len(job_id) <= 100 for job_id in ids):
+            raise HTTPException(422, "Send up to 50 non-empty job IDs")
+        selected_ids = set(ids)
+    return job_service.list_jobs(
+        workspace_id, job_ids=selected_ids, include_job=lambda meta: auth.owns(principal, meta)
+    )
+
+
+@router.get('/jobs/index')
+def jobs_index(workspace_id: str, principal=Depends(authorized)):
+    auth.namespace(principal, workspace_id)
+    return job_service.list_job_index(workspace_id, lambda meta: auth.owns(principal, meta))
 
 
 @router.get('/queue')
-def queue(principal=Depends(authorized)):
-    job_service._refresh_jobs()
-    return [row for row in job_service.list_queue()
-            if auth.owns(principal, job_service.jobs.get(row['job_id'], {}))]
+def queue(workspace_id: str | None = None, principal=Depends(authorized)):
+    if workspace_id is not None:
+        auth.namespace(principal, workspace_id)
+    result = []
+    for row in job_service.list_queue():
+        meta = job_service.jobs.get(row["job_id"], {})
+        if not auth.owns(principal, meta):
+            continue
+        if workspace_id is not None:
+            scope = (meta.get("execution") or {}).get("namespace") or meta.get("workspace_id") or "laboratory"
+            if not meta or scope != workspace_id:
+                continue
+            row = {**row, "workspace_id": scope}
+        result.append(row)
+    return result
 
 
 class QueueCleanup(BaseModel):

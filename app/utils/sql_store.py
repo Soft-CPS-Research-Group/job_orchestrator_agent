@@ -46,9 +46,25 @@ def _initialize(url):
         c.execute(insert(schema).values(version=1).on_conflict_do_nothing())
         c.execute(insert(organization).values(id='personal',payload={'schema_version':1,'folders':{},'jobs':{}}).on_conflict_do_nothing())
 
-def load_jobs():
+def load_jobs(
+    workspace_id: str | None = None,
+    job_ids: set[str] | None = None,
+    *,
+    statuses: set[str] | None = None,
+):
+    statement = select(registry.c.job_id, registry.c.payload)
+    if workspace_id is not None:
+        statement = statement.where(registry.c.workspace_id == workspace_id)
+    if job_ids is not None:
+        statement = statement.where(registry.c.job_id.in_(job_ids))
+    if statuses is not None:
+        statement = statement.where(registry.c.status.in_(statuses))
     with engine().connect() as c:
-        return dict(c.execute(select(registry.c.job_id,registry.c.payload)).all())
+        return dict(c.execute(statement).all())
+
+def load_job(job_id: str) -> dict | None:
+    with engine().connect() as c:
+        return c.scalar(select(registry.c.payload).where(registry.c.job_id == job_id))
 
 def save_job(job_id,payload):
     with engine().begin() as c:

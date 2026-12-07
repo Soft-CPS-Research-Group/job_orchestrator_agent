@@ -63,14 +63,33 @@ def ensure_directories():
         with _job_track_lock():
             _write_job_track_unlocked({})
 
-def load_jobs():
+def load_jobs(
+    workspace_id: str | None = None,
+    job_ids: set[str] | None = None,
+    *,
+    statuses: set[str] | None = None,
+):
     if sql_store.enabled():
         sql_store.initialize()
-        return sql_store.load_jobs()
+        return sql_store.load_jobs(workspace_id, job_ids, statuses=statuses)
     if not os.path.exists(settings.JOB_TRACK_FILE):
         return {}
     with _job_track_lock():
-        return _read_job_track_unlocked()
+        tracked = _read_job_track_unlocked()
+    if workspace_id is None and job_ids is None and statuses is None:
+        return tracked
+    return {
+        job_id: job
+        for job_id, job in tracked.items()
+        if (job_ids is None or job_id in job_ids)
+        and (workspace_id is None or (job.get("workspace_id") or "laboratory") == workspace_id)
+        and (statuses is None or job.get("status") in statuses)
+    }
+
+def load_job(job_id: str) -> dict | None:
+    if sql_store.enabled():
+        return sql_store.load_job(job_id)
+    return load_jobs().get(job_id)
 
 def save_job(job_id, metadata):
     if sql_store.enabled():

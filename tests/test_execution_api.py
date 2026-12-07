@@ -56,6 +56,50 @@ def test_generic_client_identity_isolated_and_legacy_cannot_bypass(execution):
     assert client.get('/api/agent/status/' + jid).status_code == 200
 
 
+def test_filtered_queue_checks_workspace_and_client(execution):
+    client, _ = execution
+    own = submit(client).json()['job_id']
+    client.headers['Authorization'] = 'Bearer two'
+    assert submit(client).status_code == 200
+    client.headers['Authorization'] = 'Bearer one'
+    path = '/api/execution/v1/queue'
+    assert client.get(path, params={'workspace_id': 'foreign'}).status_code == 403
+    assert [(entry['job_id'], entry['workspace_id']) for entry in
+            client.get(path, params={'workspace_id': 'lab'}).json()] == [(own, 'lab')]
+    assert 'workspace_id' not in client.get(path).json()[0]
+
+
+def test_job_index_and_batches_skip_artifacts_outside_the_selection(execution, monkeypatch):
+    from app.services import job_service
+
+    client, _ = execution
+    first = submit(client, job_name="First").json()["job_id"]
+    second = submit(client, idempotency_key="second-logical-run").json()["job_id"]
+    client.headers["Authorization"] = "Bearer two"
+    foreign = submit(client).json()["job_id"]
+    client.headers["Authorization"] = "Bearer one"
+
+    opened = []
+    original = job_service._info_path
+
+    def record(job_id):
+        opened.append(job_id)
+        return original(job_id)
+
+    monkeypatch.setattr(job_service, "_info_path", record)
+    path = "/api/execution/v1/jobs"
+    assert client.get(path + "/index", params={"workspace_id": "foreign"}).status_code == 403
+    index = client.get(path + "/index", params={"workspace_id": "lab"})
+    assert index.status_code == 200
+    assert {row["job_id"] for row in index.json()} == {first, second}
+    assert next(row for row in index.json() if row["job_id"] == first)["job_info"]["job_name"] == "First"
+    assert opened == []
+    details = client.get(path, params={"workspace_id": "lab", "job_ids": f"{first},{foreign}"})
+    assert details.status_code == 200
+    assert [row["job_id"] for row in details.json()] == [first]
+    assert opened == [first]
+
+
 def test_inputs_are_verified_materialized_and_reject_traversal(execution):
     client, source = execution
     checksum = execution_inputs.digest(execution_inputs.inventory(source / 'dataset'))
