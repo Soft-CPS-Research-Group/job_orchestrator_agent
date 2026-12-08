@@ -2325,6 +2325,39 @@ def test_agent_update_status_blocks_invalid_transition():
     assert status_data["status"] == JobStatus.QUEUED.value
 
 
+def test_union_provisioning_after_a_pod_retry_preserves_the_dispatch():
+    settings.AVAILABLE_HOSTS = ["union-test"]
+    settings.UNION_WORKER_HOSTS = ["union-test"]
+    job_id = "union-pod-retry"
+    job_utils.save_job(job_id, {"job_id": job_id, "target_host": "union-test", "status": "running"})
+    job_utils.write_status_file(job_id, "running", {})
+    report = {
+        "worker_id": "union-test",
+        "details": {
+            "executor_stage": "union:running",
+            "union_run_id": "opeva-original-run",
+            "union_phase": "ActionPhase.WAITING_FOR_RESOURCES",
+            "union_pod_attempt": 2,
+            "union_gpu_wait_started_at": 42.0,
+            "union_gpu_running_at": None,
+        },
+    }
+
+    job_service.agent_update_status(job_id, "running", report)
+    status = job_service.get_status(job_id)
+    assert status["status"] == "setup"
+    assert status["details"]["executor_stage"] == "union:provisioning"
+    assert status["details"]["union_run_id"] == "opeva-original-run"
+    assert status["details"]["union_pod_attempt"] == 2
+    assert not job_utils.list_queue()
+
+    report["details"].update(
+        executor_stage="union:running", union_phase="ActionPhase.RUNNING", union_gpu_running_at=45.0,
+    )
+    job_service.agent_update_status(job_id, "running", report)
+    assert job_service.get_status(job_id)["status"] == "running"
+
+
 def test_agent_update_status_idempotent():
     job_id = "job-idempotent"
     job_service.jobs[job_id] = {

@@ -4495,7 +4495,22 @@ def _agent_update_status_locked(job_id: str, status: str, extra: dict | None = N
             "image_ref": bundle["image_ref"],
         }
     current = _read_status_payload(job_id) or {}
-    if current.get("status", meta.get("status")) == JobStatus.STOP_REQUESTED.value:
+    current_status = current.get("status", meta.get("status"))
+    union_provisioning = False
+    if (
+        status in {JobStatus.SETUP.value, JobStatus.RUNNING.value}
+        and extra.get("worker_id") == meta.get("target_host")
+        and meta.get("target_host") in _union_worker_hosts()
+        and isinstance(details, dict)
+        and details.get("union_run_id")
+    ):
+        phase = str(details.get("union_phase") or "").rsplit(".", 1)[-1].upper()
+        if phase in {"QUEUED", "WAITING_FOR_RESOURCES", "INITIALIZING"}:
+            status = JobStatus.SETUP.value
+            union_provisioning = True
+            if details.get("executor_stage") == "union:running":
+                details["executor_stage"] = "union:provisioning"
+    if current_status == JobStatus.STOP_REQUESTED.value:
         # A heartbeat can already be in flight when the operator requests a stop.
         # Acknowledge it, retaining the stop intent for the worker's next poll.
         if status in ACTIVE_JOB_STATUSES:
@@ -4511,7 +4526,10 @@ def _agent_update_status_locked(job_id: str, status: str, extra: dict | None = N
     )
     _enrich_error_metadata(job_id, status, extra)
     try:
-        _write_status(job_id, status, extra, metadata=meta)
+        _write_status(
+            job_id, status, extra, metadata=meta,
+            force=union_provisioning and current_status == JobStatus.RUNNING.value,
+        )
     except ValueError as exc:
         raise HTTPException(409, str(exc))
 
